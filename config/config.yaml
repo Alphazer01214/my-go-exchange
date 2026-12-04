@@ -1,0 +1,28 @@
+server:
+  host: "localhost"
+
+
+postgres:
+  host: "localhost"
+  port: "5432"
+  user: "tomori"
+  password: "114514"
+  db: "exchange"
+
+redis:
+  host: "localhost"
+  port: "9876"
+
+kafka:
+  hoat: "localhost"
+  port: "9092"
+
+mongo:
+  host: "localhost"
+  port: "27017"
+
+jwt:
+  secret: "BangDream It's MyGO!!!!!"
+  expiration:
+    access_ms: 3600
+    refresh_ms: 604800
