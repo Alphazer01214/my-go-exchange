@@ -148,6 +148,7 @@ type TradeEvent struct {
 	TakerOrderID string `gorm:"varchar(64)" json:"taker_order_id"`
 	BuyOrderID   string `gorm:"varchar(64)" json:"buy_order_id"`
 	SellOrderID  string `gorm:"varchar(64)" json:"sell_order_id"`
+	// TakerOrderSide string `json:"taker_order_side"` // buy/sell
 
 	Price    decimal.Decimal `gorm:"numeric(38,18)" json:"price"`
 	Amount   decimal.Decimal `gorm:"numeric(38,18)" json:"amount"`

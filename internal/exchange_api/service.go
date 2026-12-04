@@ -7,6 +7,7 @@ import (
 	"my-go-exchange/internal/entity"
 	"my-go-exchange/internal/platform/config"
 	"my-go-exchange/internal/platform/mq"
+	"uuid"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -90,10 +91,10 @@ func (s *Service) Perpetual(memberID int64, req PlacePerpetualOrderReq) (*entity
 	if err != nil {
 		return nil, err
 	}
-	amount, err := decimal.NewFromString(req.Amount)
-	if err != nil {
-		return nil, err
-	}
+	// amount, err := decimal.NewFromString(req.Amount)
+	// if err != nil {
+	// 	return nil, err
+	// }
 	margin, err := decimal.NewFromString(req.Margin)
 	if err != nil {
 		return nil, err
@@ -103,7 +104,18 @@ func (s *Service) Perpetual(memberID int64, req PlacePerpetualOrderReq) (*entity
 		return nil, err
 	}
 
+	acc, err := account.LockAccount(s.db, memberID, inst.QuoteAsset)
+	if err != nil {
+		return nil, err
+	}
+	if acc.Available.LessThan(margin) {
+		return nil, constant.ErrAccountInsufficientBalance
+	}
+
+	amount := margin.Mul(leverage)
+
 	order := &entity.Order{
+		OrderID:            uuid.New().String(),
 		MemberID:           memberID,
 		ClientID:           req.ClientID,
 		Symbol:             req.Symbol,
@@ -113,7 +125,7 @@ func (s *Service) Perpetual(memberID int64, req PlacePerpetualOrderReq) (*entity
 		PositionSide:       req.PositionSide,
 		PositionMarginMode: req.PositionMarginMode,
 		Price:              price,
-		BaseAmount:         amount,
+		QuoteAmount:        amount,
 		Margin:             margin,
 		Leverage:           leverage,
 	}
@@ -125,6 +137,9 @@ func (s *Service) Perpetual(memberID int64, req PlacePerpetualOrderReq) (*entity
 		if e := tx.Create(order).Error; e != nil {
 			return e
 		}
+		// if e := tx.Create(pos).Error; e != nil {
+		// 	return e
+		// }
 		return nil
 	}); err != nil {
 		return nil, err
@@ -193,7 +208,7 @@ func (s *Service) ListHistory(viisitorID int64, memberID int64, symbol string, p
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	if err := query.Order("time desc").Offset((page-1)*size).Limit(size).Find(&orders).Error; err != nil {
+	if err := query.Order("time desc").Offset((page - 1) * size).Limit(size).Find(&orders).Error; err != nil {
 		return nil, 0, err
 	}
 	return orders, total, nil

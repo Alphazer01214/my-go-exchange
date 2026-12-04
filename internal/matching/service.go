@@ -49,7 +49,7 @@ func (s *Service) Start(ctx context.Context) error {
 	// start engines
 	for _, inst := range insts {
 		s.insts[inst.Symbol] = &inst
-		s.engines[inst.Symbol] = NewEngine(inst.Symbol, s.bus)
+		s.engines[inst.Symbol] = NewEngine(&inst, s.bus)
 
 		go s.engines[inst.Symbol].Run(ctx)
 	}
@@ -64,7 +64,7 @@ func (s *Service) Start(ctx context.Context) error {
 	for idx := range orders {
 		order := &orders[idx]
 		if engine := s.getEngine(order.Symbol); engine != nil {
-			engine.book.AddResting(order)
+			engine.book.Rest(order)
 		}
 	}
 	// init finished, start consuming

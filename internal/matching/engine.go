@@ -16,14 +16,14 @@ type command struct {
 	done  chan struct{}
 }
 type Engine struct {
-	book *Book
+	book *OrderBook
 	bus  *mq.Bus
 	cmds chan command
 }
 
-func NewEngine(symbol string, bus *mq.Bus) *Engine {
+func NewEngine(inst *entity.Instrument, bus *mq.Bus) *Engine {
 	return &Engine{
-		book: NewBook(symbol),
+		book: NewOrderBook(inst),
 		bus:  bus,
 		cmds: make(chan command, 1000),
 	}
@@ -37,7 +37,7 @@ func (e *Engine) Run(ctx context.Context) {
 		case cmd := <-e.cmds:
 			switch cmd.op {
 			case "submit":
-				trades, filled := e.book.Match(cmd.order)
+				trades, filled := e.book.Submit(cmd.order)
 				for _, order := range filled {
 					order.Status = constant.OrderStatusFilled
 					order.UpdatedAt = time.Now().UnixMilli()
@@ -114,7 +114,7 @@ func (e *Engine) publish(trades []*entity.TradeEvent, filled []*entity.Order) {
 func (e *Engine) publishJson(topic string, value interface{}) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := e.bus.Publish(ctx, topic, e.book.Symbol, value); err != nil {
+	if err := e.bus.Publish(ctx, topic, e.book.Inst.Symbol, value); err != nil {
 		fmt.Println("publish err:", err)
 	}
 }
