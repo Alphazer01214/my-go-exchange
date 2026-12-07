@@ -23,3 +23,8 @@ const (
 	OrderTypeLimit  = "limit"
 	OrderTypeMarket = "market"
 )
+
+const (
+	InstrumentTypeSpot      = "spot"
+	InstrumentTypePerpetual = "perpetual"
+)

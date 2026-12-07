@@ -5,9 +5,9 @@ import (
 	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
 	"time"
-	"uuid"
 
 	"github.com/google/btree"
+	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 )
 
@@ -53,6 +53,10 @@ func NewOrderBook(inst *entity.Instrument) *OrderBook {
 
 // Rest order, no matching
 func (ob *OrderBook) Rest(order *entity.Order) {
+	// 市价单不挂簿
+	if order.OrderType == constant.OrderTypeMarket {
+		return
+	}
 	if exist := ob.index[order.OrderID]; exist != nil {
 		return
 	}
@@ -63,21 +67,28 @@ func (ob *OrderBook) Rest(order *entity.Order) {
 }
 
 // Submit order
-// return trade events and filled orders
-func (ob *OrderBook) Submit(order *entity.Order) ([]*entity.TradeEvent, []*entity.Order) {
+// return trade events, filled orders and cancelled orders
+func (ob *OrderBook) Submit(order *entity.Order) ([]*entity.TradeEvent, []*entity.Order, []*entity.Order) {
 	ent := &entry{
-		order: order,
+		order:  order,
+		market: order.OrderType == constant.OrderTypeMarket,
 	}
 	var trades []*entity.TradeEvent
 	var filled []*entity.Order
+	var cancelled []*entity.Order
 	trades, filled = ob.match(ent, trades, filled)
 
-	if order.RemainAmount.LessThanOrEqual(decimal.Zero) {
-		filled = append(filled, order)
+	if order.RemainAmount.IsPositive() {
+		if ent.market {
+			// 市价单 IOC，剩余量直接撤销
+			cancelled = append(cancelled, order)
+		} else {
+			ob.limit(ent)
+		}
 	} else {
-		ob.limit(ent)
+		filled = append(filled, order)
 	}
-	return trades, filled
+	return trades, filled, cancelled
 }
 
 func (ob *OrderBook) match(takerEnt *entry, trades []*entity.TradeEvent, filled []*entity.Order) ([]*entity.TradeEvent, []*entity.Order) {
@@ -89,7 +100,7 @@ func (ob *OrderBook) match(takerEnt *entry, trades []*entity.TradeEvent, filled 
 		opposite = ob.bids
 	}
 
-	for opposite.Len() > 0 && taker.RemainAmount.GreaterThanOrEqual(decimal.Zero) {
+	for opposite.Len() > 0 && taker.RemainAmount.GreaterThan(decimal.Zero) {
 		// lv: opposite level, contains orders with the same price
 		lv, exist := opposite.Min()
 		if !exist {
@@ -105,7 +116,7 @@ func (ob *OrderBook) match(takerEnt *entry, trades []*entity.TradeEvent, filled 
 		}
 
 		// matching
-		for lv.orders.Len() > 0 && taker.RemainAmount.GreaterThanOrEqual(decimal.Zero) {
+		for lv.orders.Len() > 0 && taker.RemainAmount.GreaterThan(decimal.Zero) {
 			makerElem := lv.orders.Front()
 			makerEnt := lv.orders.Front().Value.(*entry)
 			maker := makerEnt.order
@@ -123,7 +134,7 @@ func (ob *OrderBook) match(takerEnt *entry, trades []*entity.TradeEvent, filled 
 				break
 			}
 			amount := decimal.Min(taker.RemainAmount, maker.RemainAmount)
-			trades = append(trades, ob.execute(takerEnt, makerEnt, taker.Price, amount))
+			trades = append(trades, ob.execute(takerEnt, makerEnt, lv.price, amount))
 			if maker.RemainAmount.LessThanOrEqual(decimal.Zero) {
 				lv.orders.Remove(makerElem)
 				delete(ob.index, maker.OrderID)

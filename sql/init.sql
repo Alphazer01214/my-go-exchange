@@ -17,7 +17,6 @@ create table if not exists members.member(
     identity_card varchar(128),
     avatar varchar(255),
 
-    -- 时间戳统一存 Unix 秒，与实体 int64 对应
     created_at bigint not null default 0,
     updated_at bigint not null default 0,
     last_login_at bigint not null default 0
@@ -52,6 +51,7 @@ create table if not exists accounts.account(
     balance numeric(38,18) not null default 0,
     available numeric(38,18) not null default 0,
     frozen numeric(38,18) not null default 0,
+    margin numeric(38,18) not null default 0,
 
     created_at bigint not null default 0,
     updated_at bigint not null default 0,
@@ -59,7 +59,8 @@ create table if not exists accounts.account(
     constraint account_balance_non_negative check (balance >= 0),
     constraint account_available_non_negative check (available >= 0),
     constraint account_frozen_non_negative check (frozen >= 0),
-    constraint account_frozen_within_balance check (frozen <= balance)
+    constraint account_margin_non_negative check (margin >= 0),
+    constraint account_frozen_within_balance check (frozen + margin <= balance)
 );
 create unique index if not exists
     ui_account_member on accounts.account (member_id, asset);
@@ -95,7 +96,7 @@ create table if not exists exchange.asset(
     enabled boolean not null default true
     );
 create unique index if not exists
-    ui_asset_symbol on accounts.asset (symbol);
+    ui_asset_symbol on exchange.asset (symbol);
 
 insert into exchange.asset (name, symbol, step, enabled)
 values
@@ -118,8 +119,10 @@ create table if not exists exchange.instrument(
     funding_fee_rate numeric(38,18),
     maker_fee_rate numeric(38,18),
     taker_fee_rate numeric(38,18),
+    buy_fee_rate numeric(38,18) default 0,
+    sell_fee_rate numeric(38,18) default 0,
     max_leverage numeric(38,18),
-    contract_multipler numeric(38,18),
+    contract_multiplier numeric(38,18),
     funding_interval int,
     maintenance_margin_rate numeric(38,18),
 
@@ -137,12 +140,28 @@ create table if not exists exchange.instrument(
     foreign key (quote_asset) references exchange.asset(symbol),
     foreign key (settle_asset) references exchange.asset(symbol)
 );
+
+-- 兼容已存在的库
+alter table exchange.instrument
+    add column if not exists buy_fee_rate numeric(38,18) default 0;
+alter table exchange.instrument
+    add column if not exists sell_fee_rate numeric(38,18) default 0;
+do $$
+begin
+    if exists (
+        select 1 from information_schema.columns
+        where table_schema = 'exchange' and table_name = 'instrument' and column_name = 'contract_multipler'
+    ) then
+        alter table exchange.instrument rename column contract_multipler to contract_multiplier;
+    end if;
+end $$;
+
 insert into exchange.instrument (
-                                 symbol, type, base_asset, quote_asset,settle_asset, base_step, quote_step, price_tick, amount_step, min_volume, max_volume, funding_fee_rate, maker_fee_rate, taker_fee_rate, max_leverage, contract_multipler, funding_interval, maintenance_margin_rate, enable, enable_exchange, enable_market_buy, enable_market_sell, created_at, updated_at
+                                 symbol, type, base_asset, quote_asset,settle_asset, base_step, quote_step, price_tick, amount_step, min_volume, max_volume, funding_fee_rate, maker_fee_rate, taker_fee_rate, buy_fee_rate, sell_fee_rate, max_leverage, contract_multiplier, funding_interval, maintenance_margin_rate, enable, enable_exchange, enable_market_buy, enable_market_sell, created_at, updated_at
 )
 values
-    ('BTCUSDT', 'perpetual', 'BTC', 'USDT', 'USDT', 0.0001, 0.01, 0.01, 0.0001, 0.0001, 100, 0.0001, 0.0001, 0.0001, 100, 1, 3600, 0.005, true, true, true, true, extract(epoch from now()), extract(epoch from now())),
-    ('BTC/USDT', 'spot', 'BTC', 'USDT', 'USDT', 0.0001, 0.01, 0.01, 0.0001, 0.0001, 100, 0.0001, 0.0001, 0.0001, 100, 1, 3600, 0.005, true, true, true, true, extract(epoch from now()), extract(epoch from now()))
+    ('BTCUSDT', 'perpetual', 'BTC', 'USDT', 'USDT', 0.0001, 0.01, 0.01, 0.0001, 0.0001, 100, 0.0001, 0.0001, 0.0001, 0.0001, 0.0001, 100, 1, 3600, 0.005, true, true, true, true, extract(epoch from now()), extract(epoch from now())),
+    ('BTC/USDT', 'spot', 'BTC', 'USDT', 'USDT', 0.0001, 0.01, 0.01, 0.0001, 0.0001, 100, 0.0001, 0.0001, 0.0001, 0.0001, 0.0001, 100, 1, 3600, 0.005, true, true, true, true, extract(epoch from now()), extract(epoch from now()))
 on conflict (symbol) do nothing;
 
 
@@ -178,9 +197,77 @@ create table if not exists exchange.trading_pair(
 
 create table if not exists exchange.exchange_order(
     id bigserial primary key,
+    order_id varchar(64) not null,
+    member_id bigint not null,
+    account_id bigint not null,
+    client_id bigint not null default 0,
 
-    base_asset varchar(32),
-    quote_asset varchar(32),
+    symbol varchar(64) not null,
+    instrument_type varchar(32),
+    order_type varchar(16),
+    order_side varchar(16),
+    position_side varchar(16),
+    position_margin_mode varchar(16),
 
+    margin numeric(38,18) not null default 0,
+    price numeric(38,18) not null default 0,
+    base_amount numeric(38,18) not null default 0,
+    quote_amount numeric(38,18) not null default 0,
+    remain_amount numeric(38,18) not null default 0,
+    turnover numeric(38,18) not null default 0,
+    fee numeric(38,18) not null default 0,
+    leverage numeric(38,18) not null default 1,
 
-)
+    status varchar(16) not null default 'new',
+    created_at bigint not null default 0,
+    updated_at bigint not null default 0,
+    completed_at bigint not null default 0,
+    cancelled_at bigint not null default 0,
+    expired_at bigint not null default 0
+);
+create unique index if not exists
+    ui_order_order_id on exchange.exchange_order (order_id);
+create index if not exists
+    idx_order_member_status on exchange.exchange_order (member_id, status);
+
+create table if not exists exchange.position(
+    id bigserial primary key,
+    position_id varchar(64) not null,
+    account_id bigint not null,
+    symbol varchar(64) not null,
+    position_side varchar(16) not null,
+    margin_mode varchar(16),
+
+    amount numeric(38,18) not null default 0,
+    entry_price numeric(38,18) not null default 0,
+    mark_price numeric(38,18) not null default 0,
+    liquidation_price numeric(38,18) not null default 0,
+    leverage numeric(38,18) not null default 1,
+    margin numeric(38,18) not null default 0,
+    unrealized_pnl numeric(38,18) not null default 0,
+    realized_pnl numeric(38,18) not null default 0,
+
+    created_at bigint not null default 0,
+    updated_at bigint not null default 0
+);
+create unique index if not exists
+    ui_position_id on exchange.position (position_id);
+create unique index if not exists
+    ui_position_account_symbol_side on exchange.position (account_id, symbol, position_side);
+
+create table if not exists exchange.trade_detail(
+    trade_id varchar(64) not null,
+    order_id varchar(64) not null,
+    symbol varchar(64) not null,
+    order_side varchar(16),
+
+    price numeric(38,18) not null default 0,
+    amount numeric(38,18) not null default 0,
+    turnover numeric(38,18) not null default 0,
+    fee numeric(38,18) not null default 0,
+    "timestamp" bigint not null default 0,
+
+    primary key (trade_id, order_id)
+);
+create index if not exists
+    idx_trade_detail_order on exchange.trade_detail (order_id);

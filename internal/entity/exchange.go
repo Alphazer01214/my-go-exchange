@@ -120,10 +120,10 @@ type Order struct {
 type Position struct {
 	ID           int64  `gorm:"primaryKey" json:"id"`
 	PositionID   string `gorm:"varchar(64);uniqueIndex" json:"position_id"` // uuid
-	AccountID    int64  `gorm:"not null" json:"account_id"`
-	Symbol       string `json:"symbol"`
-	PositionSide string `json:"position_side"` // long/short
-	MarginMode   string `json:"margin_mode"`   // isolated/cross
+	AccountID    int64  `gorm:"not null;uniqueIndex:ui_position_account_symbol_side" json:"account_id"`
+	Symbol       string `gorm:"uniqueIndex:ui_position_account_symbol_side" json:"symbol"`
+	PositionSide string `gorm:"uniqueIndex:ui_position_account_symbol_side" json:"position_side"` // long/short
+	MarginMode   string `json:"margin_mode"`                                                      // isolated/cross
 
 	Amount           decimal.Decimal `gorm:"numeric(38,18)" json:"amount"`
 	EntryPrice       decimal.Decimal `gorm:"numeric(38,18)" json:"entry_price"` // 开仓均价

@@ -49,27 +49,28 @@ func (s *Service) Start(ctx context.Context) error {
 	// start engines
 	for _, inst := range insts {
 		s.insts[inst.Symbol] = &inst
-		s.engines[inst.Symbol] = NewEngine(&inst, s.bus)
+		key := inst.Symbol + "|" + inst.Type
+		s.engines[key] = NewEngine(&inst, s.bus)
 
-		go s.engines[inst.Symbol].Run(ctx)
+		go s.engines[key].Run(ctx)
 	}
 	s.mu.Unlock()
 
 	// rebuild orders
 	var orders []entity.Order
-	if err := s.db.Where("status = ? or status = ?", constant.OrderStatusNew, constant.OrderStatusPartial).Order("time asc").Find(&orders).Error; err != nil {
+	if err := s.db.Where("status = ? or status = ?", constant.OrderStatusNew, constant.OrderStatusPartial).Order("created_at asc").Find(&orders).Error; err != nil {
 		return err
 	}
 
 	for idx := range orders {
 		order := &orders[idx]
-		if engine := s.getEngine(order.Symbol); engine != nil {
+		if engine := s.getEngine(order.Symbol + "|" + order.InstrumentType); engine != nil {
 			engine.book.Rest(order)
 		}
 	}
 	// init finished, start consuming
-	go s.bus.Consume(ctx, "matching", "order", s.consumeOrder)
-	go s.bus.Consume(ctx, "matching", "cancel", s.consumeCancel)
+	go s.bus.Consume(ctx, "matching", constant.TopicPlaceOrder, s.consumeOrder)
+	go s.bus.Consume(ctx, "matching", constant.TopicCancelOrder, s.consumeCancel)
 
 	return nil
 }
@@ -80,7 +81,7 @@ func (s *Service) consumeOrder(ctx context.Context, _, value interface{}) error 
 	if err := json.Unmarshal(data, &order); err != nil {
 		return err
 	}
-	engine := s.getEngine(order.Symbol)
+	engine := s.getEngine(order.Symbol + "|" + order.InstrumentType)
 	if engine == nil {
 		return nil
 	}
@@ -94,7 +95,7 @@ func (s *Service) consumeCancel(ctx context.Context, _, value interface{}) error
 	if err := json.Unmarshal(data, &order); err != nil {
 		return err
 	}
-	engine := s.getEngine(order.Symbol)
+	engine := s.getEngine(order.Symbol + "|" + order.InstrumentType)
 	if engine == nil {
 		return nil
 	}
@@ -108,7 +109,7 @@ func (s *Service) consumeCancel(ctx context.Context, _, value interface{}) error
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(50*time.Millisecond):
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
 

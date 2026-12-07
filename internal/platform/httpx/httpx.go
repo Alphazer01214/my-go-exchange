@@ -52,12 +52,12 @@ func FailWithDetail(c *gin.Context, code int, message string, detail interface{}
 func Auth(secret string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		header := c.GetHeader("Authorization")
-		if header == "" {
-			Fail(c, CodeUnauthorized, "Authorization header is empty")
+		if len(header) <= 7 || header[:7] != "Bearer " {
+			Fail(c, CodeUnauthorized, "invalid Authorization header")
 			c.Abort()
 			return
 		}
-		claim, err := auth.ParseToken(secret, header[7:])
+		claim, err := auth.ParseToken(header[7:], secret)
 		if err != nil {
 			Fail(c, CodeServerError, "login ")
 			c.Abort()

@@ -23,3 +23,10 @@ var (
 var (
 	ErrSettlementInconsistent = fmt.Errorf("settlement inconsistent")
 )
+
+// position
+var (
+	ErrPositionInsufficientAmount = fmt.Errorf("insufficient position amount")
+	ErrPositionInvalidLeverage    = fmt.Errorf("invalid leverage")
+	ErrPositionNotFound           = fmt.Errorf("position not found")
+)

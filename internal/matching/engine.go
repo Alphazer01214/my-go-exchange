@@ -37,23 +37,30 @@ func (e *Engine) Run(ctx context.Context) {
 		case cmd := <-e.cmds:
 			switch cmd.op {
 			case "submit":
-				trades, filled := e.book.Submit(cmd.order)
+				trades, filled, cancelled := e.book.Submit(cmd.order)
 				for _, order := range filled {
 					order.Status = constant.OrderStatusFilled
 					order.UpdatedAt = time.Now().UnixMilli()
 				}
+				for _, order := range cancelled {
+					order.Status = constant.OrderStatusCancelled
+					order.UpdatedAt = time.Now().UnixMilli()
+				}
 				e.publish(trades, filled)
+				if len(cancelled) > 0 {
+					e.publishJson(constant.TopicOrderUpdate, cancelled)
+				}
 				if cmd.done != nil {
 					close(cmd.done)
 				}
 
 			case "cancel":
-				cancelled:= e.book.Cancel(cmd.order.OrderID)
+				cancelled := e.book.Cancel(cmd.order.OrderID)
 				if cancelled != nil {
 					cancelled.Status = constant.OrderStatusCancelled
 					cancelled.UpdatedAt = time.Now().UnixMilli()
 					e.publish(nil, nil)
-					e.publishJson(constant.TopicCancelOrder, cancelled)
+					e.publishJson(constant.TopicOrderUpdate, cancelled)
 				}
 				cmd.res <- cancelled
 			}
