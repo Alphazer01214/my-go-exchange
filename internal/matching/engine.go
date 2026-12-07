@@ -48,7 +48,7 @@ func (e *Engine) Run(ctx context.Context) {
 				}
 				e.publish(trades, filled)
 				if len(cancelled) > 0 {
-					e.publishJson(constant.TopicOrderUpdate, cancelled)
+					e.publishJson(constant.TopicTrade, cancelled)
 				}
 				if cmd.done != nil {
 					close(cmd.done)
@@ -60,7 +60,7 @@ func (e *Engine) Run(ctx context.Context) {
 					cancelled.Status = constant.OrderStatusCancelled
 					cancelled.UpdatedAt = time.Now().UnixMilli()
 					e.publish(nil, nil)
-					e.publishJson(constant.TopicOrderUpdate, cancelled)
+					e.publishJson(constant.TopicTrade, cancelled)
 				}
 				cmd.res <- cancelled
 			}

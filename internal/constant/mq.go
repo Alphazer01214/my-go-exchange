@@ -6,4 +6,5 @@ const (
 	TopicTrade              = "trade"
 	TopicFillOrder          = "fill_order"
 	TopicCancelOrderSuccess = "cancel_order_success"
+	TopicPlate = "plate"
 )
