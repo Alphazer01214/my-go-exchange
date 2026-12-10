@@ -3,6 +3,7 @@ package market
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"my-go-exchange/internal/entity"
 	"my-go-exchange/internal/platform/config"
 	"my-go-exchange/internal/platform/mq"
@@ -57,7 +58,48 @@ func (s *Service) handleTrades(ctx context.Context, _, value interface{}) error 
 		s.processTrade(ctx, &trade)
 	}
 	return nil
+}
 
+func (s *Service) handlePlate(ctx context.Context, _, value interface{}) error {
+	data := value.([]byte)
+	var plate entity.Plate
+	// items := make([]entity.PlateItem, 0)
+	if err := json.Unmarshal(data, &plate); err != nil {
+		return err
+	}
+	// set redis
+	if err := s.redis.HSet(ctx, "market:plate"+plate.Symbol, plate.Side, plate).Err(); err != nil {
+		return err
+	}
+	ask, bid := s.getPlate(ctx, plate.Symbol)
+	// broadcast to websocket
+	s.publish(ctx, "depth:"+plate.Symbol, map[string]interface{}{
+		"ask": ask,
+		"bid": bid,
+	})
+	return nil
+}
+
+func (s *Service) handleOrderCompleted(ctx context.Context, _, value interface{}) error {
+	var orders []entity.Order
+	data := value.([]byte)
+	if err := json.Unmarshal(data, &orders); err != nil {
+		return err
+	}
+	for i := range orders {
+		s.publish(ctx, fmt.Sprintf("order:%v", orders[i].MemberID), orders[i])
+	}
+	return nil
+}
+
+func (s *Service) handleOrderCancelled(ctx context.Context, _, value interface{}) error {
+	var order entity.Order
+	data := value.([]byte)
+	if err := json.Unmarshal(data, &order); err != nil {
+		return err
+	}
+	s.publish(ctx, fmt.Sprintf("order:%v", order.MemberID), order)
+	return nil
 }
 
 func (s *Service) processTrade(ctx context.Context, trade *entity.TradeEvent) {
@@ -88,7 +130,10 @@ func (s *Service) processTrade(ctx context.Context, trade *entity.TradeEvent) {
 	ticker := s.updateTicker(ctx, trade)
 
 	// broadcast to websocket
-
+	// broadcast only when trade event occurs
+	s.publish(ctx, "trade:"+trade.Symbol, trade)
+	s.publish(ctx, "kline:"+trade.Symbol+":1m", kline)
+	s.publish(ctx, "ticker:"+trade.Symbol, ticker)
 }
 
 func (s *Service) updateKLine(ctx context.Context, trade *entity.TradeEvent) entity.KLine {
@@ -137,31 +182,31 @@ func (s *Service) updateKLine(ctx context.Context, trade *entity.TradeEvent) ent
 }
 
 func (s *Service) updateTicker(ctx context.Context, trade *entity.TradeEvent) entity.Ticker {
-	price, _ := trade.Price.Float64()
-	amount, _ := trade.Amount.Float64()
-	turnover, _ := trade.Turnover.Float64()
+	price := trade.Price.InexactFloat64()
+	amount := trade.Amount.InexactFloat64()
+	turnover := trade.Turnover.InexactFloat64()
 	var ticker entity.Ticker
 	if raw, err := s.redis.HGet(ctx, "ticker", trade.Symbol).Result(); err == nil && raw != "" {
 		_ = json.Unmarshal([]byte(raw), &ticker)
 	}
 	// if not exist
-	if ticker.Open.IsZero() {
-		ticker.Open = trade.Price
+	if ticker.Open == 0 {
+		ticker.Open = price
 		ticker.Symbol = trade.Symbol
-		ticker.High = trade.Price
-		ticker.Low = trade.Price
+		ticker.High = price
+		ticker.Low = price
 	}
 	// update
-	ticker.Close = trade.Price
-	if trade.Price.GreaterThan(ticker.High) {
-		ticker.High = trade.Price
+	ticker.Close = price
+	if price > ticker.High {
+		ticker.High = price
 	}
-	if trade.Price.LessThan(ticker.Low) {
-		ticker.Low = trade.Price
+	if price < ticker.Low {
+		ticker.Low = price
 	}
-	ticker.Volume = ticker.Volume.Add(trade.Amount)
-	ticker.Turnover = ticker.Turnover.Add(trade.Turnover)
-	ticker.Change = ticker.Close.Sub(ticker.Open)
+	ticker.Volume += amount
+	ticker.Turnover += turnover
+	ticker.Change = ticker.Close - ticker.Open
 	ticker.UpdateAt = trade.CreatedAt
 
 	// save to redis
@@ -172,6 +217,27 @@ func (s *Service) updateTicker(ctx context.Context, trade *entity.TradeEvent) en
 	return ticker
 }
 
-func (s *Service) publish(ctx context.Context, topic string, value interface{}) {
+func (s *Service) getPlate(ctx context.Context, symbol string) (ask, bid entity.Plate) {
+	ad := s.redis.HGet(ctx, "market:plate"+symbol, "ask").Val()
+	bd := s.redis.HGet(ctx, "market:plate"+symbol, "bid").Val()
+	if ad != "" {
+		_ = json.Unmarshal([]byte(ad), &ask)
+	}
+	if bd != "" {
+		_ = json.Unmarshal([]byte(bd), &bid)
+	}
+	return ask, bid
+}
 
+func (s *Service) publish(ctx context.Context, topic string, value interface{}) {
+	data := value.([]byte)
+	payload, err := json.Marshal(entity.MarketEvent{
+		Topic: topic,
+		Data:  data,
+	})
+	if err != nil {
+		// Handle error
+		return
+	}
+	s.redis.Publish(ctx, "market:event", payload)
 }

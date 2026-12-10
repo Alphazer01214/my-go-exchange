@@ -14,6 +14,7 @@ type MarketEvent struct {
 
 type Plate struct {
 	Symbol    string      `json:"symbol"`
+	Side string `json:"side"` // bid or ask
 	Items     []PlateItem `json:"items"`
 	Timestamp int64       `json:"timestamp"`
 }
@@ -38,14 +39,14 @@ type KLine struct {
 
 // Ticker 24小时行情
 type Ticker struct {
-	Symbol   string          `json:"symbol"`
-	Open     decimal.Decimal `gorm:"numeric(38,18)" json:"open"`
-	Close    decimal.Decimal `gorm:"numeric(38,18)" json:"close"`
-	High     decimal.Decimal `gorm:"numeric(38,18)" json:"high"`
-	Low      decimal.Decimal `gorm:"numeric(38,18)" json:"low"`
-	Volume   decimal.Decimal `gorm:"numeric(38,18)" json:"volume"`
-	Turnover decimal.Decimal `gorm:"numeric(38,18)" json:"turnover"`
-	Change   decimal.Decimal `gorm:"numeric(38,18)" json:"change"` // 相对开盘的涨跌
+	Symbol   string  `json:"symbol"`
+	Open     float64 `json:"open"`
+	Close    float64 `json:"close"`
+	High     float64 `json:"high"`
+	Low      float64 `json:"low"`
+	Volume   float64 `json:"volume"`
+	Turnover float64 `json:"turnover"`
+	Change   float64 `json:"change"` // 相对开盘的涨跌
 
 	UpdateAt int64 `json:"update_at"`
 }
