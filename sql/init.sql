@@ -195,7 +195,7 @@ create table if not exists exchange.trading_pair(
     check (price_step > 0)
 );
 
-create table if not exists exchange.exchange_order(
+create table if not exists exchange.order(
     id bigserial primary key,
     order_id varchar(64) not null,
     member_id bigint not null,
@@ -226,9 +226,9 @@ create table if not exists exchange.exchange_order(
     expired_at bigint not null default 0
 );
 create unique index if not exists
-    ui_order_order_id on exchange.exchange_order (order_id);
+    ui_order_order_id on exchange.order (order_id);
 create index if not exists
-    idx_order_member_status on exchange.exchange_order (member_id, status);
+    idx_order_member_status on exchange.order (member_id, status);
 
 create table if not exists exchange.position(
     id bigserial primary key,
