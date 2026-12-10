@@ -248,6 +248,7 @@ func (ob *OrderBook) askPlate(n int) *entity.Plate {
 	tree := ob.asks
 	plate := &entity.Plate{
 		Symbol:    ob.Inst.Symbol,
+		Side: "ask",
 		Items:     make([]entity.PlateItem, 0, n),
 		Timestamp: time.Now().UnixMilli(),
 	}
@@ -274,6 +275,7 @@ func (ob *OrderBook) bidPlate(n int) *entity.Plate {
 	tree := ob.bids
 	plate := &entity.Plate{
 		Symbol:    ob.Inst.Symbol,
+		Side: "bid",
 		Items:     make([]entity.PlateItem, 0, n),
 		Timestamp: time.Now().UnixMilli(),
 	}
