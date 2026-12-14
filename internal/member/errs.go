@@ -1,4 +1,4 @@
-package member_center
+package member
 
 import "errors"
 

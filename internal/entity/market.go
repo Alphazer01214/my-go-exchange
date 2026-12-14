@@ -8,13 +8,13 @@ import (
 
 // MarketEvent Redis Pub/Sub 事件
 type MarketEvent struct {
-	Topic string      `json:"topic"`
+	Topic string          `json:"topic"`
 	Data  json.RawMessage `json:"data"`
 }
 
 type Plate struct {
 	Symbol    string      `json:"symbol"`
-	Side string `json:"side"` // bid or ask
+	Side      string      `json:"side"` // bid or ask
 	Items     []PlateItem `json:"items"`
 	Timestamp int64       `json:"timestamp"`
 }
@@ -25,13 +25,14 @@ type PlateItem struct {
 }
 
 type KLine struct {
-	Symbol string          `json:"symbol"`
-	OpenAt int64           `json:"open_at"`
-	Open   decimal.Decimal `gorm:"numeric(38,18)" json:"open"`
-	Close  decimal.Decimal `gorm:"numeric(38,18)" json:"close"`
-	High   decimal.Decimal `gorm:"numeric(38,18)" json:"high"`
-	Low    decimal.Decimal `gorm:"numeric(38,18)" json:"low"`
-	Volume decimal.Decimal `gorm:"numeric(38,18)" json:"volume"`
+	Symbol   string          `json:"symbol"`
+	OpenAt   int64           `json:"open_at"`
+	Open     decimal.Decimal `gorm:"numeric(38,18)" json:"open"`
+	Close    decimal.Decimal `gorm:"numeric(38,18)" json:"close"`
+	High     decimal.Decimal `gorm:"numeric(38,18)" json:"high"`
+	Low      decimal.Decimal `gorm:"numeric(38,18)" json:"low"`
+	Volume   decimal.Decimal `gorm:"numeric(38,18)" json:"volume"`
+	Turnover decimal.Decimal `gorm:"numeric(38,18)" json:"turnover"`
 
 	// Period 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w, 1M
 	Period string `json:"period"`
@@ -53,7 +54,8 @@ type Ticker struct {
 
 // Symbol 作为交易品种统一标识（例如 BTCUSDT->BTC, NVDAUSDT/xNVDA->NVDA）
 type Symbol struct {
-	Name string
-	Type string   // index/stock/future/option/crypto
+	// ID            int64
+	Name          string
+	Type          string // index/stock/future/option/crypto
 	RelateSymbols []string
 }

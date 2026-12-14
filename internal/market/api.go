@@ -9,7 +9,7 @@ import (
 type Api struct {
 	service *Service
 	cfg *config.Config
-
+	hub *Hub
 }
 
 func (a *Api) RegisterRoutes(r *gin.Engine) {

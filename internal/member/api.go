@@ -1,4 +1,4 @@
-package member_center
+package member
 
 import (
 	"my-go-exchange/internal/platform/config"

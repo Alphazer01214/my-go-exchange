@@ -1,4 +1,4 @@
-package member_center
+package member
 
 type LoginReq struct {
 	Account  string `json:"account"` // username or email
