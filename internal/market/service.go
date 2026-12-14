@@ -73,7 +73,7 @@ func (s *Service) handlePlate(ctx context.Context, _, value interface{}) error {
 	}
 	ask, bid := s.getPlate(ctx, plate.Symbol)
 	// broadcast to websocket
-	s.publish(ctx, "depth:"+plate.Symbol, map[string]interface{}{
+	s.publish(ctx, "plate:"+plate.Symbol, map[string]interface{}{
 		"ask": ask,
 		"bid": bid,
 	})

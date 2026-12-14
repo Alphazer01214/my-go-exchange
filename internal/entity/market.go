@@ -50,3 +50,10 @@ type Ticker struct {
 
 	UpdateAt int64 `json:"update_at"`
 }
+
+// Symbol 作为交易品种统一标识（例如 BTCUSDT->BTC, NVDAUSDT/xNVDA->NVDA）
+type Symbol struct {
+	Name string
+	Type string   // index/stock/future/option/crypto
+	RelateSymbols []string
+}
