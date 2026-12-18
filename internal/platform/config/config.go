@@ -3,11 +3,16 @@ package config
 import (
 	"os"
 
+	"github.com/joho/godotenv"
 	"gopkg.in/yaml.v3"
 )
 
 type Config struct {
-	ServerConfig   ServerConfig   `yaml:"server"`
+	// ServerConfig   ServerConfig   `yaml:"server"`
+	Name string
+	Host string 
+	Port string
+	Mode string
 	PostgresConfig PostgresConfig `yaml:"postgres"`
 	RedisConfig    RedisConfig    `yaml:"cache"`
 	MongoConfig    MongoConfig    `yaml:"nosql"`
@@ -52,18 +57,21 @@ type JWTConfig struct {
 	} `yaml:"expiration"`
 }
 
-func Load(path string) *Config {
-	data, err := os.ReadFile(path)
+func Load(serviceName string, port string) *Config {
+	_ = godotenv.Load(".env")
+	data, err := os.ReadFile("config.yaml")
+	if os.IsNotExist(err) {
+		data, err = os.ReadFile("config/config.yaml")
+	}
 	if err != nil {
 		panic(err)
 	}
 	var config Config
-	//var server ServerConfig
-	//var postgres PostgresConfig
-	//var cache RedisConfig
-
-	if err := yaml.Unmarshal(data, config); err != nil {
+	if err := yaml.Unmarshal(data, &config); err != nil {
 		panic(err)
 	}
+	config.Host = "localhost"
+	config.Port = port
+	config.Mode = "dev"
 	return &config
 }

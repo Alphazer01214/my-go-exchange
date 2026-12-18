@@ -4,10 +4,10 @@ server:
 
 postgres:
   host: "localhost"
-  port: "5432"
-  user: "tomori"
-  password: "114514"
-  db: "exchange"
+  port: 5432
+  user: "exchange"
+  password: "123456"
+  database: "exchange"
 
 redis:
   host: "localhost"

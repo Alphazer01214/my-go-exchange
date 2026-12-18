@@ -11,14 +11,14 @@ import (
 )
 
 type Service struct {
-	db *gorm.DB
+	db  *gorm.DB
 	cfg *config.Config
 	bus *mq.Bus
 }
 
 func NewService(db *gorm.DB, cfg *config.Config, bus *mq.Bus) *Service {
 	return &Service{
-		db: db,
+		db:  db,
 		cfg: cfg,
 		bus: bus,
 	}
@@ -78,12 +78,42 @@ func (s *Service) GetWithdrawals(memberID int64, symbol string, page int, size i
 	return withdrawals, total, nil
 }
 
-// Fund operations
+func (s *Service) CreateAccount(memberID int64, asset string) (*entity.Account, error) {
+	var total int64
+	if err := s.db.Model(&entity.Asset{}).Where("symbol = ?", asset).Count(&total).Error; err != nil {
+		return nil, err
+	}
+	if total == 0 {
+		return nil, constant.ErrAssetNotFound
+	}
+	account := &entity.Account{
+		MemberID:  memberID,
+		Asset:     asset,
+		Balance:   decimal.Zero,
+		Available: decimal.Zero,
+		Frozen:    decimal.Zero,
+	}
+	if err := s.db.Create(account).Error; err != nil {
+		return nil, err
+	}
+	return account, nil
+}
 
-// Deposit needs blockchain, impl later
-func (s *Service) Deposit(memberID int64, asset string, amountStr string, txid string) error {
-
-	return nil
+func (s *Service) Deposit(memberID int64, req DepositReq) error {
+	amount, err := decimal.NewFromString(req.Amount)
+	if err != nil {
+		return err
+	}
+	if amount.LessThanOrEqual(decimal.Zero) {
+		return constant.ErrInvalidNumber
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		acc, err := IncreaseBalance(tx, memberID, req.Asset, amount)
+		if err != nil {
+			return err
+		}
+		return Record(tx, memberID, req.Asset, constant.TxTypeDeposit, amount, decimal.Zero, acc.Balance, "success")
+	})
 }
 
 func (s *Service) Withdraw(memberID int64, req WithdrawReq) error {
@@ -94,8 +124,30 @@ func (s *Service) Withdraw(memberID int64, req WithdrawReq) error {
 	if amount.LessThanOrEqual(decimal.Zero) {
 		return constant.ErrInvalidNumber
 	}
-	if req.Address == "" {
-		return constant.ErrInvalidAddress
+
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		acc, err := DecreaseBalance(tx, memberID, req.Asset, amount)
+		if err != nil {
+			return err
+		}
+		return Record(tx, memberID, req.Asset, constant.TxTypeWithdraw, amount, decimal.Zero, acc.Balance, "success")
+	})
+}
+
+// Chain operations
+// Deposit needs blockchain, impl later
+func (s *Service) DepositChain(memberID int64, asset string, amountStr string, txid string) error {
+
+	return nil
+}
+
+func (s *Service) WithdrawChain(memberID int64, req WithdrawReq) error {
+	amount, err := decimal.NewFromString(req.Amount)
+	if err != nil {
+		return err
+	}
+	if amount.LessThanOrEqual(decimal.Zero) {
+		return constant.ErrInvalidNumber
 	}
 
 	var asset entity.Asset
@@ -112,13 +164,12 @@ func (s *Service) Withdraw(memberID int64, req WithdrawReq) error {
 	}
 	withdrawal := &entity.Withdrawal{
 		MemberID: memberID,
-		Asset: req.Asset,
-		Amount: amount,
-		Fee: fee,
-		Address: req.Address,
-		Status: constant.WithdrawStatusPending,
+		Asset:    req.Asset,
+		Amount:   amount,
+		Fee:      fee,
+		Status:   constant.WithdrawStatusPending,
 	}
-	if err := s.db.Transaction(func(tx *gorm.DB)error {
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
 		if _, err := Freeze(tx, memberID, req.Asset, amount.Add(fee)); err != nil {
 			return err
 		}
@@ -127,14 +178,14 @@ func (s *Service) Withdraw(memberID int64, req WithdrawReq) error {
 		return err
 	}
 
-	txid, err := s.withdrawBlockchain(memberID, req.Asset, amount, fee, req.Address, withdrawal.ID)
+	txid, err := s.withdrawBlockchain(memberID, req.Asset, amount, fee, "req.Address", withdrawal.ID)
 	if err != nil {
 		return s.db.Transaction(func(tx *gorm.DB) error {
 			if _, err := Unfreeze(tx, memberID, req.Asset, amount.Add(fee)); err != nil {
 				return err
-			} 
+			}
 			return tx.Model(&withdrawal).Updates(map[string]interface{}{
-"status": constant.WithdrawStatusFailed,
+				"status": constant.WithdrawStatusFailed,
 			}).Error
 		})
 	}
@@ -148,10 +199,10 @@ func (s *Service) Withdraw(memberID int64, req WithdrawReq) error {
 		}
 		return tx.Model(&withdrawal).Updates(map[string]interface{}{
 			"status": constant.WithdrawStatusCompleted,
-			"txid": txid,
+			"txid":   txid,
 		}).Error
 	})
-	
+
 }
 
 // withdrawBlockchain returns txid, error

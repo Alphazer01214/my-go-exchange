@@ -1,0 +1,21 @@
+asset:
+  USDT:
+    name: USDT
+    symbol: USDT
+    Type: fiat
+    # Scale: 6
+  
+  BTC:
+    name: BTC
+    symbol: BTC
+    Type: crypto
+    # Scale: 8
+
+  ETH:
+    name: ETH
+    symbol: ETH
+    Type: crypto
+    # Scale: 8
+
+Instrument:
+  

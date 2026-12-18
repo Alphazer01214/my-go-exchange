@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
 	"my-go-exchange/internal/platform/config"
 	"my-go-exchange/internal/platform/mq"
@@ -21,10 +22,26 @@ type Service struct {
 	mongo *mongo.Database
 	redis *redis.Client
 	bus   *mq.Bus
+	hub   *Hub
+}
+
+func NewService(db *gorm.DB, cfg *config.Config, mongo *mongo.Database, redis *redis.Client, bus *mq.Bus, hub *Hub) *Service {
+	return &Service{
+		db:    db,
+		cfg:   cfg,
+		mongo: mongo,
+		redis: redis,
+		bus:   bus,
+		hub:   hub,
+	}
 }
 
 func (s *Service) Start(ctx context.Context) {
-
+	go s.subscribeEvents(ctx)
+	go s.bus.Consume(ctx, "market", constant.TopicTrade, s.handleTrades)
+	go s.bus.Consume(ctx, "market", constant.TopicPlate, s.handlePlate)
+	go s.bus.Consume(ctx, "market", constant.TopicFillOrder, s.handleOrderCompleted)
+	go s.bus.Consume(ctx, "market", constant.TopicCancelOrder, s.handleOrderCancelled)
 }
 
 func (s *Service) subscribeEvents(ctx context.Context) {
@@ -42,8 +59,9 @@ func (s *Service) subscribeEvents(ctx context.Context) {
 			continue
 		}
 
-		// TODO broadcast
+		// TODO broadcast to websocket
 		// broadcast(topic, data)
+		s.hub.Boardcast(event.Topic, event.Data)
 	}
 
 }

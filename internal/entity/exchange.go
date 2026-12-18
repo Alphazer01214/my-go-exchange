@@ -109,6 +109,7 @@ type Order struct {
 	Leverage decimal.Decimal `gorm:"numeric(38,18)" json:"leverage"`
 
 	Status string `json:"status"`
+	IsSimulation bool `gorm:"default:false" json:"is_simulation"`
 
 	CreatedAt   int64 `json:"created_at"`
 	UpdatedAt   int64 `json:"updated_at"`
@@ -133,6 +134,8 @@ type Position struct {
 	Margin           decimal.Decimal `gorm:"numeric(38,18)" json:"margin"`
 	UnrealizedPnl    decimal.Decimal `gorm:"numeric(38,18)" json:"unrealized_pnl"`
 	RealizedPnl      decimal.Decimal `gorm:"numeric(38,18)" json:"realized_pnl"`
+
+	IsSimulation bool `gorm:"default:false" json:"is_simulation"`
 
 	CreatedAt int64 `json:"created_at"`
 	UpdatedAt int64 `json:"updated_at"`

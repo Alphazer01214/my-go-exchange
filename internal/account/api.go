@@ -26,9 +26,33 @@ func (a *Api) RegisterRoutes(r *gin.Engine) {
 	authed.GET("", a.getAccount)
 	authed.GET("/transactions", a.getTransactions)
 	authed.GET("/withdrawals", a.getWithdrawals)
-
+	authed.POST("/deposit", a.deposit)
 	authed.POST("/withdraw", a.withdraw)
+	authed.POST("/create", a.createAccount)
 
+	authed.POST("/withdraw_chain", a.withdrawChain)
+
+}
+
+func (a *Api) createAccount(c *gin.Context) {
+	token := c.GetHeader("Authorization")
+	claim, err := auth.ParseToken(token, a.cfg.JWTConfig.Secret)
+	if err != nil {
+		httpx.Fail(c, 0, "invalid token")
+		return
+	}
+	id := claim.Subject
+	var req CreateAccountReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.Fail(c, 0, err.Error())
+		return
+	}
+	acc, err := a.service.CreateAccount(id, req.Asset)
+	if err != nil {
+		httpx.Fail(c, 0, err.Error())
+		return
+	}
+	httpx.Success(c, acc)
 }
 
 func (a *Api) getAccount(c *gin.Context) {
@@ -119,6 +143,51 @@ func (a *Api) withdraw(c *gin.Context) {
 		return
 	}
 	err = a.service.Withdraw(id, req)
+	if err != nil {
+		httpx.Fail(c, 0, err.Error())
+		return
+	}
+	httpx.Success(c, gin.H{
+		"message": "withdraw request submitted",
+	})
+}
+
+func (a *Api) deposit(c *gin.Context) {
+	token := c.GetHeader("Authorization")
+	claim, err := auth.ParseToken(token, a.cfg.JWTConfig.Secret)
+	if err != nil {
+		httpx.Fail(c, 0, "invalid token")
+		return
+	}
+	var req DepositReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.Fail(c, 0, err.Error())
+		return
+	}
+	err = a.service.Deposit(claim.Subject, req)
+	if err != nil {
+		httpx.Fail(c, 0, err.Error())
+		return
+	}
+	httpx.Success(c, gin.H{
+		"message": "deposit request submitted",
+	})
+}
+
+func (a *Api) withdrawChain(c *gin.Context) {
+	token := c.GetHeader("Authorization")
+	claim, err := auth.ParseToken(token, a.cfg.JWTConfig.Secret)
+	if err != nil {
+		httpx.Fail(c, 0, "invalid token")
+		return
+	}
+	id := claim.Subject
+	var req WithdrawReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.Fail(c, 0, err.Error())
+		return
+	}
+	err = a.service.WithdrawChain(id, req)
 	if err != nil {
 		httpx.Fail(c, 0, err.Error())
 		return

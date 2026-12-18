@@ -12,6 +12,14 @@ type Api struct {
 	hub *Hub
 }
 
+func NewApi(service *Service, cfg *config.Config, hub *Hub) *Api {
+	return &Api{
+		service: service,
+		cfg: cfg,
+		hub: hub,
+	}
+}
+
 func (a *Api) RegisterRoutes(r *gin.Engine) {
 	public := r.Group("/api/v1/market")
 	public.GET("/trades", a.trades)

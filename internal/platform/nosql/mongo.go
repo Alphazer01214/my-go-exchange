@@ -10,7 +10,7 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
-func Open(cfg config.MongoConfig) *mongo.Client {
+func Open(cfg config.MongoConfig) *mongo.Database {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -19,5 +19,5 @@ func Open(cfg config.MongoConfig) *mongo.Client {
 	if err != nil {
 		panic(err)
 	}
-	return client
+	return client.Database("exchange")
 }

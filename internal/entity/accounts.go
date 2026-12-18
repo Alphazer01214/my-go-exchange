@@ -7,6 +7,7 @@ type Account struct {
 	MemberID int64  `json:"member_id"`
 	Type     string `json:"type"`                     // spot, contract
 	Asset    string `gorm:"varchar(32)" json:"asset"` // BTC, USDT
+	IsSimulation bool  `gorm:"default:false" json:"is_simulation"`
 
 	Balance   decimal.Decimal `gorm:"type:numeric(38,18)" json:"balance"`
 	Available decimal.Decimal `gorm:"type:numeric(38,18)" json:"available"`
