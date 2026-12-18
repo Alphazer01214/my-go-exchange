@@ -9,18 +9,28 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-func LockAccount(tx *gorm.DB, memberID int64, symbol string) (*entity.Account, error) {
+func LockAccount(tx *gorm.DB, memberID int64, symbol string, isSim bool) (*entity.Account, error) {
 	var account entity.Account
 	if err := tx.Clauses(clause.Locking{
 		Strength: "update",
-	}).Where("member_id = ? and asset = ?", memberID, symbol).First(&account).Error; err != nil {
+	}).Where("member_id = ? and asset = ? and is_simulation = ?", memberID, symbol, isSim).First(&account).Error; err != nil {
 		return nil, err
 	}
 	return &account, nil
 }
 
-func IncreaseBalance(tx *gorm.DB, memberID int64, symbol string, amount decimal.Decimal) (*entity.Account, error) {
-	acc, err := LockAccount(tx, memberID, symbol)
+func LockAccountByAccountID(tx *gorm.DB, accountID int64) (*entity.Account, error) {
+	var account entity.Account
+	if err := tx.Clauses(clause.Locking{
+		Strength: "update",
+	}).Where("id = ?", accountID).First(&account).Error; err != nil {
+		return nil, err
+	}
+	return &account, nil
+}
+
+func IncreaseBalance(tx *gorm.DB, memberID int64, symbol string, isSim bool, amount decimal.Decimal) (*entity.Account, error) {
+	acc, err := LockAccount(tx, memberID, symbol, isSim)
 	if err != nil {
 		return nil, err
 	}
@@ -35,8 +45,8 @@ func IncreaseBalance(tx *gorm.DB, memberID int64, symbol string, amount decimal.
 	return acc, nil
 }
 
-func DecreaseBalance(tx *gorm.DB, memberID int64, symbol string, amount decimal.Decimal) (*entity.Account, error) {
-	acc, err := LockAccount(tx, memberID, symbol)
+func DecreaseBalance(tx *gorm.DB, memberID int64, symbol string, isSim bool, amount decimal.Decimal) (*entity.Account, error) {
+	acc, err := LockAccount(tx, memberID, symbol, isSim)
 	if err != nil {
 		return nil, err
 	}
@@ -54,8 +64,8 @@ func DecreaseBalance(tx *gorm.DB, memberID int64, symbol string, amount decimal.
 	return acc, nil
 }
 
-func Freeze(tx *gorm.DB, memberID int64, symbol string, amount decimal.Decimal) (*entity.Account, error) {
-	acc, err := LockAccount(tx, memberID, symbol)
+func Freeze(tx *gorm.DB, memberID int64, symbol string, isSim bool, amount decimal.Decimal) (*entity.Account, error) {
+	acc, err := LockAccount(tx, memberID, symbol, isSim)
 	if err != nil {
 		return nil, err
 	}
@@ -73,8 +83,8 @@ func Freeze(tx *gorm.DB, memberID int64, symbol string, amount decimal.Decimal) 
 	return acc, nil
 }
 
-func Unfreeze(tx *gorm.DB, memberID int64, symbol string, amount decimal.Decimal) (*entity.Account, error) {
-	acc, err := LockAccount(tx, memberID, symbol)
+func Unfreeze(tx *gorm.DB, memberID int64, symbol string, isSim bool, amount decimal.Decimal) (*entity.Account, error) {
+	acc, err := LockAccount(tx, memberID, symbol, isSim)
 	if err != nil {
 		return nil, err
 	}
@@ -92,8 +102,8 @@ func Unfreeze(tx *gorm.DB, memberID int64, symbol string, amount decimal.Decimal
 	return acc, nil
 }
 
-func DecreaseFrozen(tx *gorm.DB, memberID int64, symbol string, amount decimal.Decimal) (*entity.Account, error) {
-	acc, err := LockAccount(tx, memberID, symbol)
+func DecreaseFrozen(tx *gorm.DB, memberID int64, symbol string, isSim bool, amount decimal.Decimal) (*entity.Account, error) {
+	acc, err := LockAccount(tx, memberID, symbol, isSim)
 	if err != nil {
 		return nil, err
 	}
@@ -111,15 +121,16 @@ func DecreaseFrozen(tx *gorm.DB, memberID int64, symbol string, amount decimal.D
 	return acc, nil
 }
 
-func Record(tx *gorm.DB, memberID int64, symbol string, txType string,
+func Record(tx *gorm.DB, memberID int64, symbol string, accountID int64, txType string,
 	amount decimal.Decimal, fee decimal.Decimal, balance decimal.Decimal, message string) error {
 	return tx.Create(&entity.Transaction{
-		MemberID: memberID,
-		Asset:    symbol,
-		TxType:   txType,
-		Amount:   amount,
-		Fee:      fee,
-		Message:  message,
-		Balance:  balance,
+		MemberID:  memberID,
+		AccountID: accountID,
+		Asset:     symbol,
+		TxType:    txType,
+		Amount:    amount,
+		Fee:       fee,
+		Message:   message,
+		Balance:   balance,
 	}).Error
 }

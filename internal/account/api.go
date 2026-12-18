@@ -47,7 +47,7 @@ func (a *Api) createAccount(c *gin.Context) {
 		httpx.Fail(c, 0, err.Error())
 		return
 	}
-	acc, err := a.service.CreateAccount(id, req.Asset)
+	acc, err := a.service.CreateAccount(id, req.Asset, req.IsSim)
 	if err != nil {
 		httpx.Fail(c, 0, err.Error())
 		return
@@ -64,8 +64,9 @@ func (a *Api) getAccount(c *gin.Context) {
 	}
 	id := claim.Subject
 	asset := c.Query("asset")
+	isSim, _ := strconv.ParseBool(c.Query("is_sim"))
 	if asset == "" {
-		accounts, total, err := a.service.GetAccounts(id)
+		accounts, total, err := a.service.GetAccounts(id, isSim)
 		if err != nil {
 			httpx.Fail(c, 0, err.Error())
 			return
@@ -76,7 +77,7 @@ func (a *Api) getAccount(c *gin.Context) {
 		})
 		return
 	}
-	acc, err := a.service.GetAccount(id, asset)
+	acc, err := a.service.GetAccount(id, asset, isSim)
 	if err != nil {
 		httpx.Fail(c, 0, err.Error())
 		return
@@ -94,9 +95,10 @@ func (a *Api) getTransactions(c *gin.Context) {
 	}
 	id := claim.Subject
 	symbol := c.Query("symbol")
+	isSim, _ := strconv.ParseBool(c.Query("is_sim"))
 	page, _ := strconv.Atoi(c.Query("page"))
 	size, _ := strconv.Atoi(c.Query("size"))
-	txs, total, err := a.service.GetTransactions(id, symbol, page, size)
+	txs, total, err := a.service.GetTransactions(id, symbol, isSim, page, size)
 	if err != nil {
 		httpx.Fail(c, 0, err.Error())
 		return
@@ -116,9 +118,10 @@ func (a *Api) getWithdrawals(c *gin.Context) {
 	}
 	id := claim.Subject
 	symbol := c.Query("symbol")
+	isSim, _ := strconv.ParseBool(c.Query("is_sim"))
 	page, _ := strconv.Atoi(c.Query("page"))
 	size, _ := strconv.Atoi(c.Query("size"))
-	withdrawals, total, err := a.service.GetWithdrawals(id, symbol, page, size)
+	withdrawals, total, err := a.service.GetWithdrawals(id, symbol, isSim, page, size)
 	if err != nil {
 		httpx.Fail(c, 0, err.Error())
 		return
@@ -195,4 +198,4 @@ func (a *Api) withdrawChain(c *gin.Context) {
 	httpx.Success(c, gin.H{
 		"message": "withdraw request submitted",
 	})
-}	
+}

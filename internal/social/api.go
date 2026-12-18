@@ -14,6 +14,7 @@ import (
 
 type Api struct {
 	service *Service
+	cfg *config.Config
 	secret  string
 }
 
@@ -122,4 +123,54 @@ func (a *Api) RegisterRoutes(engine *gin.Engine) {
 		return s.SendMessage(r.user, r.id, req.Content)
 	}))
 	user.PUT("/messages/:id/read", handle(func(r request) (any, error) { return nil, s.MarkRead(r.user, r.id, true) }))
+}
+
+func (a *Api) createPost(c *gin.Context) {
+	ip := c.ClientIP()
+	var req PostReq
+	if c.ShouldBindJSON(&req) != nil {
+		httpx.Fail(c, 400, "invalid parameters")
+		return
+	}
+	req.IP = ip
+
+	token := httpx.GetToken(c)
+	claim, err := auth.ParseToken(token, a.cfg.JWTConfig.Secret)
+	if err != nil {
+		httpx.Fail(c, 0, "post failed")
+		return
+	}
+	post, err := a.service.Post(claim.Subject, req)
+	if err != nil {
+		httpx.Fail(c, 0, "post failed")
+		return
+	}
+	httpx.Success(c, post)
+}
+
+func (a *Api) updatePost(c *gin.Context) {
+	ip := c.ClientIP()
+	var req UpdatePostReq
+	if c.ShouldBindJSON(&req) != nil {
+		httpx.Fail(c, 400, "invalid parameters")
+		return
+	}
+	req.IP = ip
+	
+	token := httpx.GetToken(c)
+	claim, err := auth.ParseToken(token, a.cfg.JWTConfig.Secret)
+	if err != nil {
+		httpx.Fail(c, 0, "update post failed")
+		return
+	}
+	post, err := a.service.UpdatePost(claim.Subject, req)
+	if err != nil {
+		httpx.Fail(c, 0, "update post failed")
+		return
+	}
+	httpx.Success(c, post)
+}
+
+func (a *Api) comment(c *gin.Context) {
+
 }

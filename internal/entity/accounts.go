@@ -19,10 +19,15 @@ type Account struct {
 	UpdatedAt int64 `json:"updated_at"`
 }
 
+func (Account) TableName() string {
+	return  "accounts.account"
+}
+
 // Transaction 账户流水, deposit, withdraw, exchange
 type Transaction struct {
 	ID       int64 `gorm:"primaryKey" json:"id"`
 	MemberID int64 `json:"member_id"`
+	AccountID int64 `json:"account_id"`
 	// AssetID  int64 `json:"asset_id"`
 	Asset  string `json:"asset"`
 	TxType string `json:"tx_type"` // deposit, withdraw, exchange
@@ -36,9 +41,14 @@ type Transaction struct {
 	CreatedAt int64           `json:"created_at"`
 }
 
+func (Transaction) TableName() string {
+	return "accounts.transaction"
+}
+
 type Withdrawal struct {
 	ID       int64           `gorm:"primaryKey" json:"id"`
 	MemberID int64           `json:"member_id"`
+	AccountID int64 		 `json:"account_id"`
 	Asset    string          `gorm:"varchar(32)" json:"asset"` // BTC, USDT
 	Amount   decimal.Decimal `gorm:"type:numeric(38,18)" json:"amount"`
 	Fee      decimal.Decimal `gorm:"type:numeric(38,18)" json:"fee"`
@@ -47,4 +57,8 @@ type Withdrawal struct {
 	Txid string 		`json:"txid"`
 	Message string 		`json:"message"`
 	Status   string          `json:"status"` // pending, completed, cancelled, failed
+}
+
+func (Withdrawal) TableName() string {
+	return "accounts.withdrawal"
 }

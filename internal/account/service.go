@@ -1,6 +1,7 @@
 package account
 
 import (
+	"fmt"
 	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
 	"my-go-exchange/internal/platform/config"
@@ -9,6 +10,8 @@ import (
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
+
+var ErrSimulationWithdrawForbidden = fmt.Errorf("simulated account cannot withdraw")
 
 type Service struct {
 	db  *gorm.DB
@@ -26,48 +29,57 @@ func NewService(db *gorm.DB, cfg *config.Config, bus *mq.Bus) *Service {
 
 // Getters
 
-func (s *Service) GetAccounts(memberID int64) ([]entity.Account, int64, error) {
+func (s *Service) GetAccounts(memberID int64, isSim bool) ([]entity.Account, int64, error) {
 	var accounts []entity.Account
 	var total int64
-	q := s.db.Where("member_id = ?").Find(&accounts).Count(&total).Order("asset desc")
-	if q.Error != nil {
-		return nil, 0, q.Error
+	q := s.db.Model(&entity.Account{}).Where("member_id = ? and is_simulation = ?", memberID, isSim)
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if err := q.Order("asset desc").Find(&accounts).Error; err != nil {
+		return nil, 0, err
 	}
 	return accounts, total, nil
 }
 
-func (s *Service) GetAccount(memberID int64, asset string) (*entity.Account, error) {
+func (s *Service) GetAccount(memberID int64, asset string, isSim bool) (*entity.Account, error) {
 	var account entity.Account
-	q := s.db.Where("member_id = ? AND asset = ?", memberID, asset).First(&account)
+	q := s.db.Where("member_id = ? AND asset = ? AND is_simulation = ?", memberID, asset, isSim).First(&account)
 	if q.Error != nil {
 		return nil, q.Error
 	}
 	return &account, nil
 }
 
-func (s *Service) GetTransactions(memberID int64, symbol string, page int, size int) ([]entity.Transaction, int64, error) {
+func (s *Service) GetTransactions(memberID int64, symbol string, isSim bool, page int, size int) ([]entity.Transaction, int64, error) {
 	var txs []entity.Transaction
 	var total int64
-	q := s.db.Model(&entity.Transaction{}).Where("member_id = ?", memberID)
+	accountIDs := s.db.Model(&entity.Account{}).Select("id").
+		Where("member_id = ? and is_simulation = ?", memberID, isSim)
+	q := s.db.Model(&entity.Transaction{}).Where("member_id = ?", memberID).
+		Where("account_id in (?)", accountIDs)
 	if symbol != "" {
-		q = q.Where("asset = ?")
+		q = q.Where("asset = ?", symbol)
 	}
 	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	if err := q.Order("time desc").Offset((page - 1) * size).Limit(size).Find(&txs).Error; err != nil {
+	if err := q.Order("created_at desc").Offset((page - 1) * size).Limit(size).Find(&txs).Error; err != nil {
 		return nil, 0, err
 	}
 	return txs, total, nil
 
 }
 
-func (s *Service) GetWithdrawals(memberID int64, symbol string, page int, size int) ([]entity.Withdrawal, int64, error) {
+func (s *Service) GetWithdrawals(memberID int64, symbol string, isSim bool, page int, size int) ([]entity.Withdrawal, int64, error) {
 	var withdrawals []entity.Withdrawal
 	var total int64
-	q := s.db.Model(&entity.Withdrawal{}).Where("member_id = ?", memberID)
+	accountIDs := s.db.Model(&entity.Account{}).Select("id").
+		Where("member_id = ? and is_simulation = ?", memberID, isSim)
+	q := s.db.Model(&entity.Withdrawal{}).Where("member_id = ?", memberID).
+		Where("account_id in (?)", accountIDs)
 	if symbol != "" {
-		q = q.Where("asset = ?")
+		q = q.Where("asset = ?", symbol)
 	}
 	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -78,7 +90,7 @@ func (s *Service) GetWithdrawals(memberID int64, symbol string, page int, size i
 	return withdrawals, total, nil
 }
 
-func (s *Service) CreateAccount(memberID int64, asset string) (*entity.Account, error) {
+func (s *Service) CreateAccount(memberID int64, asset string, isSim bool) (*entity.Account, error) {
 	var total int64
 	if err := s.db.Model(&entity.Asset{}).Where("symbol = ?", asset).Count(&total).Error; err != nil {
 		return nil, err
@@ -87,11 +99,14 @@ func (s *Service) CreateAccount(memberID int64, asset string) (*entity.Account, 
 		return nil, constant.ErrAssetNotFound
 	}
 	account := &entity.Account{
-		MemberID:  memberID,
-		Asset:     asset,
-		Balance:   decimal.Zero,
-		Available: decimal.Zero,
-		Frozen:    decimal.Zero,
+		MemberID:     memberID,
+		Type:         constant.InstrumentTypeSpot,
+		Asset:        asset,
+		IsSimulation: isSim,
+		Balance:      decimal.Zero,
+		Available:    decimal.Zero,
+		Frozen:       decimal.Zero,
+		Enable:       true,
 	}
 	if err := s.db.Create(account).Error; err != nil {
 		return nil, err
@@ -108,15 +123,18 @@ func (s *Service) Deposit(memberID int64, req DepositReq) error {
 		return constant.ErrInvalidNumber
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
-		acc, err := IncreaseBalance(tx, memberID, req.Asset, amount)
+		acc, err := IncreaseBalance(tx, memberID, req.Asset, req.IsSim, amount)
 		if err != nil {
 			return err
 		}
-		return Record(tx, memberID, req.Asset, constant.TxTypeDeposit, amount, decimal.Zero, acc.Balance, "success")
+		return Record(tx, memberID, req.Asset, acc.ID, constant.TxTypeDeposit, amount, decimal.Zero, acc.Balance, "success")
 	})
 }
 
 func (s *Service) Withdraw(memberID int64, req WithdrawReq) error {
+	if req.IsSim {
+		return ErrSimulationWithdrawForbidden
+	}
 	amount, err := decimal.NewFromString(req.Amount)
 	if err != nil {
 		return err
@@ -126,11 +144,11 @@ func (s *Service) Withdraw(memberID int64, req WithdrawReq) error {
 	}
 
 	return s.db.Transaction(func(tx *gorm.DB) error {
-		acc, err := DecreaseBalance(tx, memberID, req.Asset, amount)
+		acc, err := DecreaseBalance(tx, memberID, req.Asset, req.IsSim, amount)
 		if err != nil {
 			return err
 		}
-		return Record(tx, memberID, req.Asset, constant.TxTypeWithdraw, amount, decimal.Zero, acc.Balance, "success")
+		return Record(tx, memberID, req.Asset, acc.ID, constant.TxTypeWithdraw, amount, decimal.Zero, acc.Balance, "success")
 	})
 }
 
@@ -142,6 +160,9 @@ func (s *Service) DepositChain(memberID int64, asset string, amountStr string, t
 }
 
 func (s *Service) WithdrawChain(memberID int64, req WithdrawReq) error {
+	if req.IsSim {
+		return ErrSimulationWithdrawForbidden
+	}
 	amount, err := decimal.NewFromString(req.Amount)
 	if err != nil {
 		return err
@@ -168,11 +189,14 @@ func (s *Service) WithdrawChain(memberID int64, req WithdrawReq) error {
 		Amount:   amount,
 		Fee:      fee,
 		Status:   constant.WithdrawStatusPending,
+		// IsSim:    req.IsSim,
 	}
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
-		if _, err := Freeze(tx, memberID, req.Asset, amount.Add(fee)); err != nil {
+		acc, err := Freeze(tx, memberID, req.Asset, req.IsSim, amount.Add(fee))
+		if err != nil {
 			return err
 		}
+		withdrawal.AccountID = acc.ID
 		return tx.Create(withdrawal).Error
 	}); err != nil {
 		return err
@@ -181,7 +205,7 @@ func (s *Service) WithdrawChain(memberID int64, req WithdrawReq) error {
 	txid, err := s.withdrawBlockchain(memberID, req.Asset, amount, fee, "req.Address", withdrawal.ID)
 	if err != nil {
 		return s.db.Transaction(func(tx *gorm.DB) error {
-			if _, err := Unfreeze(tx, memberID, req.Asset, amount.Add(fee)); err != nil {
+			if _, err := Unfreeze(tx, memberID, req.Asset, req.IsSim, amount.Add(fee)); err != nil {
 				return err
 			}
 			return tx.Model(&withdrawal).Updates(map[string]interface{}{
@@ -190,11 +214,11 @@ func (s *Service) WithdrawChain(memberID int64, req WithdrawReq) error {
 		})
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
-		acc, err := DecreaseFrozen(tx, memberID, req.Asset, amount.Add(fee))
+		acc, err := DecreaseFrozen(tx, memberID, req.Asset, req.IsSim, amount.Add(fee))
 		if err != nil {
 			return err
 		}
-		if err := Record(tx, memberID, req.Asset, constant.TxTypeWithdraw, amount, fee, acc.Balance, "success"); err != nil {
+		if err := Record(tx, memberID, req.Asset, acc.ID, constant.TxTypeWithdraw, amount, fee, acc.Balance, "success"); err != nil {
 			return err
 		}
 		return tx.Model(&withdrawal).Updates(map[string]interface{}{

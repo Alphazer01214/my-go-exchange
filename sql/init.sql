@@ -42,32 +42,55 @@ create index if not exists
 
 
 -- accounts
-create table if not exists accounts.account(
+create table if not exists accounts.account (
     id bigserial primary key,
     member_id bigint not null,
---     asset_id bigint not null,
+
+    type varchar(32) not null,
     asset varchar(64) not null,
+    is_simulation boolean not null default false,
 
     balance numeric(38,18) not null default 0,
     available numeric(38,18) not null default 0,
     frozen numeric(38,18) not null default 0,
     margin numeric(38,18) not null default 0,
 
+    enable boolean not null default true,
+
     created_at bigint not null default 0,
     updated_at bigint not null default 0,
 
-    constraint account_balance_non_negative check (balance >= 0),
-    constraint account_available_non_negative check (available >= 0),
-    constraint account_frozen_non_negative check (frozen >= 0),
-    constraint account_margin_non_negative check (margin >= 0),
-    constraint account_frozen_within_balance check (frozen + margin <= balance)
+    constraint account_type_valid
+        check (type in ('spot', 'contract')),
+
+    constraint account_balance_non_negative
+        check (balance >= 0),
+
+    constraint account_available_non_negative
+        check (available >= 0),
+
+    constraint account_frozen_non_negative
+        check (frozen >= 0),
+
+    constraint account_margin_non_negative
+        check (margin >= 0),
+
+    constraint account_balance_consistent
+        check (balance = available + frozen + margin)
 );
-create unique index if not exists
-    ui_account_member on accounts.account (member_id, asset);
+
+create unique index if not exists ui_account_identity
+    on accounts.account (
+        member_id,
+        is_simulation,
+        type,
+        asset
+    );
 
 create table if not exists accounts.transaction(
     id bigserial primary key,
     member_id bigint not null,
+    account_id bigint not null,
     asset varchar(64) not null,
     tx_type varchar(16) not null,
 

@@ -6,15 +6,13 @@ import (
 	"strings"
 )
 
-type PostReq struct {
-	Title   string `json:"title"`
-	Symbol  string `json:"symbol"`
-	Content string `json:"content"`
-	IP      string `json:"-"`
-}
+
 
 func (s *Service) Post(id int64, req PostReq) (entity.Post, error) {
-	p := entity.Post{MemberID: id, Title: strings.TrimSpace(req.Title), Symbol: strings.TrimSpace(req.Symbol), Content: strings.TrimSpace(req.Content), IP: req.IP, Status: "public"}
+	if !validText(req.Title, 100) || !validText(req.Symbol, 10) || !validText(req.Content, 100000) {
+		return entity.Post{}, errInvalid
+	}
+	p := entity.Post{MemberID: id, Title: strings.TrimSpace(req.Title), Symbol: strings.TrimSpace(req.Symbol), Content: strings.TrimSpace(req.Content), IP: req.IP, Status: "public", Visibility: req.Visibility}
 	if !validText(p.Title, 200) || !validText(p.Content, 20000) || (p.Symbol != "" && !validText(p.Symbol, 32)) {
 		return entity.Post{}, errInvalid
 	}
@@ -46,4 +44,22 @@ func (s *Service) GetPost(id int64) (entity.Post, error) {
 		return p, gorm.ErrRecordNotFound
 	}
 	return p, res.Error
+}
+
+func (s *Service) UpdatePost(id int64, req UpdatePostReq) (entity.Post, error) {
+	if !validText(req.Title, 100) || !validText(req.Content, 100000) {
+		return entity.Post{}, errInvalid
+	}
+	var p entity.Post
+	err := s.write(id, func(tx *gorm.DB) error {
+		res := tx.Model(&entity.Post{}).Where("id = ? AND member_id = ?", req.PostID, id).Updates(map[string]any{"title": strings.TrimSpace(req.Title), "content": strings.TrimSpace(req.Content), "visibility": req.Visibility})
+		if res.Error == nil && res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		if res.Error != nil {
+			return res.Error
+		}
+		return tx.Where("id = ?", req.PostID).Take(&p).Error
+	})
+	return p, err
 }

@@ -6,7 +6,8 @@ type Post struct {
 	Symbol        string `json:"symbol"`
 	Title         string `json:"title"`
 	Content       string `json:"content"`
-	Status        string `json:"status"`
+	Status        string `json:"status"`     // published, pending
+	Visibility    string `json:"visibility"` // public, private
 	CommentCount  int64  `json:"comment_count"`
 	LikeCount     int64  `json:"like_count"`
 	ViewCount     int64  `json:"view_count"`
