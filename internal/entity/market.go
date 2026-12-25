@@ -19,6 +19,16 @@ type Plate struct {
 	Timestamp int64       `json:"timestamp"`
 }
 
+// ExternalMarket carries public snapshots and prints, never account executions.
+type ExternalMarket struct {
+	Symbol string `json:"symbol"`
+	Bid *Plate `json:"bid,omitempty"`
+	Ask *Plate `json:"ask,omitempty"`
+	Trades []TradeEvent `json:"trades,omitempty"`
+	Ticker *Ticker `json:"ticker,omitempty"`
+	KLine *KLine `json:"kline,omitempty"`
+}
+
 type PlateItem struct {
 	Price  decimal.Decimal `gorm:"numeric(38,18)" json:"price"`
 	Amount decimal.Decimal `gorm:"numeric(38,18)" json:"amount"`
@@ -58,4 +68,16 @@ type Symbol struct {
 	Name          string
 	Type          string // index/stock/future/option/crypto
 	RelateSymbols []string
+}
+
+type Quote struct {
+	Symbol string 		`json:"symbol"`
+	BidPrice decimal.Decimal `gorm:"numeric(38,18)" json:"bid_price"`
+	BidAmount decimal.Decimal `gorm:"numeric(38,18)" json:"bid_amount"`
+	AskPrice decimal.Decimal `gorm:"numeric(38,18)" json:"ask_price"`
+	AskAmount decimal.Decimal `gorm:"numeric(38,18)" json:"ask_amount"`
+	Source string `json:"source"`
+	Seq int64 `json:"seq"`
+
+	Timestamp int64 `json:"timestamp"`
 }

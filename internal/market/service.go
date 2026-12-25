@@ -40,7 +40,10 @@ func (s *Service) Start(ctx context.Context) {
 	go s.subscribeEvents(ctx)
 	go s.bus.Consume(ctx, "market", constant.TopicTrade, s.handleTrades)
 	go s.bus.Consume(ctx, "market", constant.TopicPlate, s.handlePlate)
+	go s.bus.Consume(ctx, "market", constant.TopicExternalMarket, s.handleExternalMarket)
+	go s.bus.Consume(ctx, "market", constant.TopicPlaceOrder, s.handleOrderPlaced)
 	go s.bus.Consume(ctx, "market", constant.TopicFillOrder, s.handleOrderCompleted)
+	go s.bus.Consume(ctx, "market", constant.TopicSimulationOrder, s.handleOrderCompleted)
 	go s.bus.Consume(ctx, "market", constant.TopicCancelOrder, s.handleOrderCancelled)
 }
 
@@ -53,15 +56,7 @@ func (s *Service) subscribeEvents(ctx context.Context) {
 			// Handle error
 			continue
 		}
-		var data interface{}
-		if err := json.Unmarshal(event.Data, &data); err != nil {
-			// Handle error
-			continue
-		}
-
-		// TODO broadcast to websocket
-		// broadcast(topic, data)
-		s.hub.Boardcast(event.Topic, event.Data)
+		s.hub.Broadcast(event.Topic, event.Data)
 	}
 
 }
@@ -86,7 +81,7 @@ func (s *Service) handlePlate(ctx context.Context, _, value interface{}) error {
 		return err
 	}
 	// set redis
-	if err := s.redis.HSet(ctx, "market:plate"+plate.Symbol, plate.Side, plate).Err(); err != nil {
+	if err := s.redis.HSet(ctx, "market:plate"+plate.Symbol, plate.Side, data).Err(); err != nil {
 		return err
 	}
 	ask, bid := s.getPlate(ctx, plate.Symbol)
@@ -95,6 +90,17 @@ func (s *Service) handlePlate(ctx context.Context, _, value interface{}) error {
 		"ask": ask,
 		"bid": bid,
 	})
+	return nil
+}
+
+func (s *Service) handleOrderPlaced(ctx context.Context, _, value interface{}) error {
+	var order entity.Order
+	if err := json.Unmarshal(value.([]byte), &order); err != nil {
+		return err
+	}
+	if order.IsSimulation && order.MemberID > 0 {
+		s.publish(ctx, fmt.Sprintf("order:%d", order.MemberID), order)
+	}
 	return nil
 }
 
@@ -116,7 +122,9 @@ func (s *Service) handleOrderCancelled(ctx context.Context, _, value interface{}
 	if err := json.Unmarshal(data, &order); err != nil {
 		return err
 	}
-	s.publish(ctx, fmt.Sprintf("order:%v", order.MemberID), order)
+	if !order.IsSimulation {
+		s.publish(ctx, fmt.Sprintf("order:%v", order.MemberID), order)
+	}
 	return nil
 }
 
@@ -248,7 +256,14 @@ func (s *Service) getPlate(ctx context.Context, symbol string) (ask, bid entity.
 }
 
 func (s *Service) publish(ctx context.Context, topic string, value interface{}) {
-	data := value.([]byte)
+	data, ok := value.([]byte)
+	if !ok {
+		var err error
+		data, err = json.Marshal(value)
+		if err != nil {
+			return
+		}
+	}
 	payload, err := json.Marshal(entity.MarketEvent{
 		Topic: topic,
 		Data:  data,

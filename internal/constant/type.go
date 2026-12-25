@@ -2,6 +2,7 @@ package constant
 
 const (
 	TxTypeDeposit  = "deposit"
+	TxTypeExchange = "exchange"
 	TxTypeWithdraw = "withdraw"
 	TxTypeTransfer = "transfer"
 	TxTypeOTCBuy   = "otc_buy"

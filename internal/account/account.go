@@ -121,12 +121,12 @@ func DecreaseFrozen(tx *gorm.DB, memberID int64, symbol string, isSim bool, amou
 	return acc, nil
 }
 
-func Record(tx *gorm.DB, memberID int64, symbol string, accountID int64, txType string,
+func Record(tx *gorm.DB, acc *entity.Account, txType string,
 	amount decimal.Decimal, fee decimal.Decimal, balance decimal.Decimal, message string) error {
 	return tx.Create(&entity.Transaction{
-		MemberID:  memberID,
-		AccountID: accountID,
-		Asset:     symbol,
+		MemberID:  acc.MemberID,
+		AccountID: acc.ID,
+		Asset:     acc.Asset,
 		TxType:    txType,
 		Amount:    amount,
 		Fee:       fee,

@@ -84,6 +84,7 @@ type Instrument struct {
 
 // Order 委托单，现货合约共用
 type Order struct {
+	SimulationFeeRate decimal.Decimal `gorm:"type:numeric(38,18);default:0" json:"-"`
 	ID        int64  `gorm:"primaryKey" json:"id"`
 	OrderID   string `gorm:"varchar(64);uniqueIndex" json:"order_id"` // uuid
 	MemberID  int64  `gorm:"not null" json:"member_id"`
@@ -108,8 +109,8 @@ type Order struct {
 
 	Leverage decimal.Decimal `gorm:"numeric(38,18)" json:"leverage"`
 
-	Status string `json:"status"`
-	IsSimulation bool `gorm:"default:false" json:"is_simulation"`
+	Status       string `json:"status"`
+	IsSimulation bool   `gorm:"default:false" json:"is_simulation"`
 
 	CreatedAt   int64 `json:"created_at"`
 	UpdatedAt   int64 `json:"updated_at"`
@@ -166,6 +167,26 @@ type TradeDetail struct {
 	OrderID   string          `gorm:"varchar(64);primaryKey" json:"order_id"`
 	Symbol    string          `gorm:"varchar(64)" json:"symbol"`
 	OrderSide string          `json:"order_side"` // buy/sell
+	Price     decimal.Decimal `gorm:"numeric(38,18)" json:"price"`
+	Amount    decimal.Decimal `gorm:"numeric(38,18)" json:"amount"`
+	Turnover  decimal.Decimal `gorm:"numeric(38,18)" json:"turnover"`
+	Fee       decimal.Decimal `gorm:"numeric(38,18)" json:"fee"`
+	Timestamp int64           `json:"timestamp"`
+}
+
+func (Asset) TableName() string       { return "exchange.asset" }
+func (Instrument) TableName() string  { return "exchange.instrument" }
+func (Order) TableName() string       { return "exchange.order" }
+func (TradeDetail) TableName() string { return "exchange.trade_detail" }
+
+// SimulationEvent 模拟交易事件
+type SimulationEvent struct {
+	EventType string `json:"event_type"`
+	OrderSeq int64 `json:"order_seq"`
+	QuoteSeq int64 `json:"quote_seq"`
+	TradeID   string          `gorm:"varchar(64);primaryKey" json:"trade_id"`
+	OrderID   string          `gorm:"varchar(64);primaryKey" json:"order_id"`
+	Symbol    string          `gorm:"varchar(64)" json:"symbol"`
 	Price     decimal.Decimal `gorm:"numeric(38,18)" json:"price"`
 	Amount    decimal.Decimal `gorm:"numeric(38,18)" json:"amount"`
 	Turnover  decimal.Decimal `gorm:"numeric(38,18)" json:"turnover"`

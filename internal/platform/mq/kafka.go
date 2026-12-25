@@ -64,7 +64,8 @@ func (b *Bus) Consume(ctx context.Context, group string, topic string, handler f
 		_ = reader.Close()
 	} ()
 	for {
-		msg, err := reader.ReadMessage(ctx)
+		// ReadMessage commits group offsets before the handler runs.
+		msg, err := reader.FetchMessage(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return

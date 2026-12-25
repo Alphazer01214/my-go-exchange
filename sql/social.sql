@@ -5,6 +5,7 @@ create table if not exists social.post (
     member_id bigint not null references members.member(id),
     symbol text not null,
     title text not null,
+    visibility text not null default 'public',
     content text not null,
     status text not null,
     comment_count bigint not null default 0 check (comment_count >= 0),

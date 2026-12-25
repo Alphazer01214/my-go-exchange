@@ -8,25 +8,40 @@ import (
 	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
 	"my-go-exchange/internal/platform/config"
-	"my-go-exchange/internal/platform/mq"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+type Publisher interface {
+	Publish(context.Context, string, string, interface{}) error
+}
 
 type Service struct {
 	cfg *config.Config
 	db  *gorm.DB
-	bus *mq.Bus
+	bus Publisher
+}
+
+func NewService(db *gorm.DB, cfg *config.Config, bus Publisher) *Service {
+	return &Service{
+		cfg: cfg,
+		db:  db,
+		bus: bus,
+	}
 }
 
 func (s *Service) Spot(memberID int64, req PlaceSpotOrderReq) (*entity.Order, error) {
+	if req.IsSim && (req.ClientID <= 0 || req.ClientID > 9007199254740991 || !s.supports(req.Symbol) || !validNumber(req.Amount) || !validNumber(req.Price)) {
+		return nil, ErrInvalidRequest
+	}
 	var inst entity.Instrument
 	if err := s.db.Where("symbol = ?", req.Symbol).First(&inst).Error; err != nil {
 		return nil, err
 	}
-	if inst.Type != constant.InstrumentTypeSpot || req.OrderType != constant.OrderTypeLimit {
+	if inst.Type != constant.InstrumentTypeSpot || req.OrderType != constant.OrderTypeLimit || (req.IsSim && (!inst.Enable || !inst.EnableExchange)) {
 		return nil, ErrInvalidRequest
 	}
 	if req.OrderSide != constant.OrderSideBuy && req.OrderSide != constant.OrderSideSell {
@@ -56,6 +71,19 @@ func (s *Service) Spot(memberID int64, req PlaceSpotOrderReq) (*entity.Order, er
 	}
 	baseAmount = baseAmount.Truncate(18)
 	quoteAmount = quoteAmount.Truncate(18)
+	if req.IsSim {
+		if req.OrderSide == constant.OrderSideBuy {
+			baseAmount, _ = amount.QuoRem(price, 18)
+			if inst.AmountStep.IsPositive() {
+				baseAmount = baseAmount.Sub(baseAmount.Mod(inst.AmountStep))
+			}
+		} else if inst.AmountStep.IsPositive() && !baseAmount.Mod(inst.AmountStep).IsZero() {
+			return nil, ErrInvalidRequest
+		}
+		if !price.Mul(baseAmount).Round(18).IsPositive() {
+			return nil, ErrInvalidRequest
+		}
+	}
 	if !baseAmount.IsPositive() ||
 		(inst.MinVolume.IsPositive() && baseAmount.LessThan(inst.MinVolume)) ||
 		(inst.MaxVolume.IsPositive() && baseAmount.GreaterThan(inst.MaxVolume)) {
@@ -76,24 +104,67 @@ func (s *Service) Spot(memberID int64, req PlaceSpotOrderReq) (*entity.Order, er
 		QuoteAmount:    quoteAmount,
 		RemainAmount:   baseAmount,
 		Status:         constant.OrderStatusNew,
+		IsSimulation:   req.IsSim,
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
 
+	if req.IsSim {
+		order.SimulationFeeRate = inst.SellFeeRate
+		freezeAmount = baseAmount
+		if req.OrderSide == constant.OrderSideBuy {
+			order.SimulationFeeRate = inst.BuyFeeRate
+			freezeAmount = quoteAmount.Add(quoteAmount.Mul(inst.BuyFeeRate).Round(18))
+		}
+		if order.SimulationFeeRate.IsNegative() || order.SimulationFeeRate.GreaterThan(decimal.NewFromInt(1)) {
+			return nil, ErrInvalidRequest
+		}
+	}
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
-		acc, err := account.LockAccount(tx, memberID, freezeAsset)
+		funds := tx
+		if req.IsSim {
+			// Serialize identical submissions, including requests spending different assets.
+			var owner entity.Member
+			if err := tx.Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).First(&owner, memberID).Error; err != nil {
+				return err
+			}
+			var prior entity.Order
+			found := tx.Where("member_id=? AND client_id=? AND is_simulation=?", memberID, req.ClientID, true).Limit(1).Find(&prior)
+			if found.Error != nil {
+				return found.Error
+			}
+			if found.RowsAffected > 0 {
+				if prior.Symbol != order.Symbol || prior.OrderSide != order.OrderSide || prior.OrderType != order.OrderType ||
+					prior.InstrumentType != order.InstrumentType || !prior.Price.Equal(price) || !prior.QuoteAmount.Equal(quoteAmount) || !prior.BaseAmount.Equal(baseAmount) {
+					return ErrClientConflict
+				}
+				order = &prior
+				return nil
+			}
+			funds = tx.Where("type = ?", constant.InstrumentTypeSpot).Session(&gorm.Session{})
+		}
+		acc, err := account.Freeze(funds, memberID, freezeAsset, req.IsSim, freezeAmount)
 		if err != nil {
 			return err
 		}
 		order.AccountID = acc.ID
-		if _, err := account.Freeze(tx, memberID, freezeAsset, freezeAmount); err != nil {
+		if req.IsSim && !acc.Enable {
+			return ErrInvalidRequest
+		}
+		if err := tx.Create(order).Error; err != nil {
 			return err
 		}
-		return tx.Create(order).Error
+		if req.IsSim {
+			return enqueue(tx, order.OrderID, constant.TopicPlaceOrder)
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
 
+	if req.IsSim {
+		return order, nil
+	}
 	if err := s.publish(constant.TopicPlaceOrder, order); err != nil {
 		return nil, err
 	}
@@ -101,6 +172,9 @@ func (s *Service) Spot(memberID int64, req PlaceSpotOrderReq) (*entity.Order, er
 }
 
 func (s *Service) Perpetual(memberID int64, req PlacePerpetualOrderReq) (*entity.Order, error) {
+	if req.IsSim {
+		return nil, ErrInvalidRequest
+	}
 	var inst entity.Instrument
 	if err := s.db.Where("symbol = ?", req.Symbol).First(&inst).Error; err != nil {
 		return nil, err
@@ -181,17 +255,18 @@ func (s *Service) Perpetual(memberID int64, req PlacePerpetualOrderReq) (*entity
 		Margin:             margin,
 		Leverage:           leverage,
 		Status:             constant.OrderStatusNew,
+		IsSimulation:       req.IsSim,
 		CreatedAt:          now,
 		UpdatedAt:          now,
 	}
 
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
-		acc, err := account.LockAccount(tx, memberID, inst.QuoteAsset)
+		acc, err := account.LockAccount(tx, memberID, inst.QuoteAsset, req.IsSim)
 		if err != nil {
 			return err
 		}
 		order.AccountID = acc.ID
-		if _, err := account.Freeze(tx, memberID, inst.QuoteAsset, margin); err != nil {
+		if _, err := account.Freeze(tx, memberID, inst.QuoteAsset, req.IsSim, margin); err != nil {
 			return err
 		}
 		return tx.Create(order).Error
@@ -213,6 +288,9 @@ func (s *Service) CancelOrder(memberID int64, orderID string) error {
 	}
 	if order.Status != constant.OrderStatusNew && order.Status != constant.OrderStatusPartial {
 		return ErrInvalidRequest
+	}
+	if order.IsSimulation && order.InstrumentType == constant.InstrumentTypeSpot {
+		return s.CancelSimulation(memberID, orderID)
 	}
 	var inst entity.Instrument
 	if err := s.db.Where("symbol = ?", order.Symbol).First(&inst).Error; err != nil {
@@ -263,7 +341,7 @@ func (s *Service) CancelOrder(memberID int64, orderID string) error {
 			return ErrInvalidRequest
 		}
 		if amount.IsPositive() {
-			if _, err := account.Unfreeze(tx, memberID, asset, amount); err != nil {
+			if _, err := account.Unfreeze(tx, memberID, asset, order.IsSimulation, amount); err != nil {
 				return err
 			}
 		}
@@ -274,7 +352,7 @@ func (s *Service) CancelOrder(memberID int64, orderID string) error {
 // ListOpen symbol is optional
 func (s *Service) ListOpen(memberID int64, symbol string) ([]entity.Order, error) {
 	var orders []entity.Order
-	query := s.db.Where("member_id = ? and status in ?", memberID, []string{constant.OrderStatusNew, constant.OrderStatusPartial})
+	query := s.orders(memberID).Where("status in ?", []string{constant.OrderStatusNew, constant.OrderStatusPartial})
 	if symbol != "" {
 		query = query.Where("symbol = ?", symbol)
 	}
@@ -286,7 +364,7 @@ func (s *Service) ListOpen(memberID int64, symbol string) ([]entity.Order, error
 
 func (s *Service) ListCancelled(memberID int64, symbol string) ([]entity.Order, error) {
 	var orders []entity.Order
-	query := s.db.Where("member_id = ? and status = ?", memberID, constant.OrderStatusCancelled)
+	query := s.orders(memberID).Where("status = ?", constant.OrderStatusCancelled)
 	if symbol != "" {
 		query = query.Where("symbol = ?", symbol)
 	}
@@ -300,7 +378,10 @@ func (s *Service) ListCancelled(memberID int64, symbol string) ([]entity.Order, 
 func (s *Service) ListHistory(visitorID int64, memberID int64, symbol string, page int, size int) ([]entity.Order, int64, error) {
 	var orders []entity.Order
 	var total int64
-	query := s.db.Model(&entity.Order{}).Where("member_id = ?", memberID)
+	if visitorID != memberID {
+		return nil, 0, ErrInvalidRequest
+	}
+	query := s.orders(memberID)
 	if symbol != "" {
 		query = query.Where("symbol = ?", symbol)
 	}
@@ -313,6 +394,7 @@ func (s *Service) ListHistory(visitorID int64, memberID int64, symbol string, pa
 	return orders, total, nil
 }
 
+// publish place_order or cancel_order to kafka
 func (s *Service) publish(topic string, order *entity.Order) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

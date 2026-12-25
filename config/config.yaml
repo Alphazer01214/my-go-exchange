@@ -9,20 +9,26 @@ postgres:
   password: "123456"
   database: "exchange"
 
-redis:
+cache:
   host: "localhost"
-  port: "9876"
+  port: 9876
 
 kafka:
-  hoat: "localhost"
-  port: "9092"
+  brokers: ["localhost:9092"]
 
-mongo:
-  host: "localhost"
-  port: "27017"
+nosql:
+  host: "mongodb://localhost"
+  port: 27017
+
+binance:
+  endpoint: "wss://stream.binance.com:443"
+  symbols: ["BTC/USDT"]
 
 jwt:
   secret: "BangDream It's MyGO!!!!!"
   expiration:
-    access_ms: 3600
-    refresh_ms: 604800
+    access_ms: 3600000
+    refresh_ms: 604800000
+
+simulation:
+  initial_usdt: "100000"

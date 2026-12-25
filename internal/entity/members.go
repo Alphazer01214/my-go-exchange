@@ -1,5 +1,8 @@
 package entity
 
+func (Member) TableName() string         { return "members.member" }
+func (MemberLoginLog) TableName() string { return "members.member_login_log" }
+
 type Member struct {
 	ID           int64  `gorm:"primaryKey;autoIncrement" json:"id"`
 	Email        string `gorm:"size:128" json:"email"`

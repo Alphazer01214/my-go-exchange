@@ -27,7 +27,9 @@ func NewService(db *gorm.DB, cfg *config.Config, bus *mq.Bus) *Service {
 }
 
 func (s *Service) Start() {
+	go s.bus.Consume(context.Background(), "exchange", constant.TopicSimulationExecution, s.handleSimulation)
 	go s.bus.Consume(context.Background(), "exchange", constant.TopicTrade, s.handleTrade)
+	go s.bus.Consume(context.Background(), "exchange", constant.TopicCancelOrder, s.handleCancel)
 }
 
 func (s *Service) handleTrade(_ context.Context, _, value interface{}) error {
@@ -50,12 +52,15 @@ func (s *Service) handleCancel(_ context.Context, _, value interface{}) error {
 	if err := json.Unmarshal(data, &o); err != nil {
 		return err
 	}
+	if o.IsSimulation {
+		return nil
+	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		order, err := lockOrder(tx, o.OrderID)
 		if err != nil {
 			return err
 		}
-		if order.Status != constant.OrderStatusNew && order.Status != constant.OrderStatusPartial {
+		if order.IsSimulation || (order.Status != constant.OrderStatusNew && order.Status != constant.OrderStatusPartial) {
 			// if order is not trading, then ignore
 			return nil
 		}
@@ -108,6 +113,9 @@ func (s *Service) processTrade(trade *entity.TradeEvent) error {
 			Strength: "update",
 		}).Where("order_id = ?", trade.SellOrderID).First(&sell).Error; err != nil {
 			return err
+		}
+		if buy.IsSimulation || sell.IsSimulation {
+			return constant.ErrSettlementInconsistent
 		}
 		if err := tx.Where("symbol = ?", trade.Symbol).First(&inst).Error; err != nil {
 			return err
@@ -200,7 +208,7 @@ func (s *Service) settlePerpetual(tx *gorm.DB, inst *entity.Instrument, buy, sel
 		if !order.Leverage.IsPositive() || !order.BaseAmount.IsPositive() {
 			return constant.ErrInvalidNumber
 		}
-		acc, err := account.LockAccount(tx, order.MemberID, inst.QuoteAsset)
+		acc, err := account.LockAccount(tx, order.MemberID, inst.QuoteAsset, false)
 		if err != nil {
 			return err
 		}
@@ -274,21 +282,21 @@ func (s *Service) settleSpot(tx *gorm.DB, inst *entity.Instrument, buy, sell *en
 	sellFee := trade.Turnover.Mul(inst.SellFeeRate)
 
 	// 买方：冻结的计价资产支付成交额，收到标的资产，手续费从计价资产可用余额扣
-	if _, err := account.DecreaseFrozen(tx, buy.MemberID, inst.QuoteAsset, trade.Turnover); err != nil {
+	if _, err := account.DecreaseFrozen(tx, buy.MemberID, inst.QuoteAsset, false, trade.Turnover); err != nil {
 		return err
 	}
-	if _, err := account.IncreaseBalance(tx, buy.MemberID, inst.BaseAsset, trade.Amount); err != nil {
+	if _, err := account.IncreaseBalance(tx, buy.MemberID, inst.BaseAsset, false, trade.Amount); err != nil {
 		return err
 	}
-	if _, err := account.DecreaseBalance(tx, buy.MemberID, inst.QuoteAsset, buyFee); err != nil {
+	if _, err := account.DecreaseBalance(tx, buy.MemberID, inst.QuoteAsset, false, buyFee); err != nil {
 		return err
 	}
 
 	// 卖方：冻结的标的资产支付成交数量，收到扣除手续费后的计价资产
-	if _, err := account.DecreaseFrozen(tx, sell.MemberID, inst.BaseAsset, trade.Amount); err != nil {
+	if _, err := account.DecreaseFrozen(tx, sell.MemberID, inst.BaseAsset, false, trade.Amount); err != nil {
 		return err
 	}
-	if _, err := account.IncreaseBalance(tx, sell.MemberID, inst.QuoteAsset, trade.Turnover.Sub(sellFee)); err != nil {
+	if _, err := account.IncreaseBalance(tx, sell.MemberID, inst.QuoteAsset, false, trade.Turnover.Sub(sellFee)); err != nil {
 		return err
 	}
 	return nil
@@ -331,7 +339,7 @@ func (s *Service) settleCancel(tx *gorm.DB, order *entity.Order) error {
 	if !amount.IsPositive() {
 		return nil
 	}
-	_, err := account.Unfreeze(tx, order.MemberID, asset, amount)
+	_, err := account.Unfreeze(tx, order.MemberID, asset, false, amount)
 	return err
 }
 

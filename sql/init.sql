@@ -11,6 +11,7 @@ create table if not exists members.member(
     email varchar(128) not null,
     phone varchar(32) not null,
     password_hash varchar(256) not null,
+    public_orders boolean not null default false,
 
     country varchar(64),
     real_name varchar(64),
@@ -36,6 +37,11 @@ create table if not exists members.member_login_log(
     user_agent varchar(255),
 
     timestamp bigint not null default 0
+);
+create table if not exists members.refresh_session(
+    digest varchar(64) primary key,
+    member_id bigint not null references members.member(id),
+    expires_at bigint not null
 );
 create index if not exists
     idx_member_login_log on members.member_login_log (member_id);
@@ -93,6 +99,9 @@ create table if not exists accounts.transaction(
     account_id bigint not null,
     asset varchar(64) not null,
     tx_type varchar(16) not null,
+    balance numeric(38,18) not null default 0,
+    message text,
+    status varchar(16) not null default 'completed',
 
     amount numeric(38,18) not null default 0,
     fee numeric(38,18) not null default 0,
@@ -219,6 +228,8 @@ create table if not exists exchange.trading_pair(
 );
 
 create table if not exists exchange.order(
+    is_simulation boolean not null default false,
+    simulation_fee_rate numeric(38,18) not null default 0,
     id bigserial primary key,
     order_id varchar(64) not null,
     member_id bigint not null,
@@ -294,3 +305,23 @@ create table if not exists exchange.trade_detail(
 );
 create index if not exists
     idx_trade_detail_order on exchange.trade_detail (order_id);
+
+-- Additive upgrades for existing installations of this project.
+alter table members.member add column if not exists public_orders boolean not null default false;
+alter table accounts.transaction
+    add column if not exists balance numeric(38,18) not null default 0,
+    add column if not exists message text,
+    add column if not exists status varchar(16) not null default 'completed';
+alter table exchange."order"
+    add column if not exists is_simulation boolean not null default false,
+    add column if not exists simulation_fee_rate numeric(38,18) not null default 0;
+create unique index if not exists ui_simulation_grant on accounts.transaction(member_id)
+    where tx_type = 'simulation_init';
+create unique index if not exists ui_simulation_client on exchange."order"(member_id,client_id)
+    where is_simulation and client_id > 0;
+create table if not exists exchange.order_outbox (
+    id bigserial primary key,
+    order_id varchar(64) not null references exchange."order"(order_id),
+    topic varchar(32) not null,
+    unique(order_id,topic)
+);

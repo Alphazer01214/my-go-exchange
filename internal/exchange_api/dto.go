@@ -15,6 +15,7 @@ type PlaceSpotOrderReq struct {
 	OrderType string `json:"order_type"` // 目前只支持 limit
 	Price     string `json:"price"`
 	Amount    string `json:"amount"` // 买：计价资产；卖：标的资产
+	IsSim	 bool   `json:"is_sim"` // 是否模拟交易
 
 	ClientID int64 `json:"client_id"`
 }
@@ -25,6 +26,7 @@ type PlacePerpetualOrderReq struct {
 	OrderSide          string `json:"order_side"`           // buy or sell
 	PositionSide       string `json:"position_side"`        // long or short
 	PositionMarginMode string `json:"position_margin_mode"` // isolated or cross
+	IsSim             bool   `json:"is_sim"`               // 是否模拟交易
 
 	Price      string `json:"price"`
 	Amount     string `json:"amount"`

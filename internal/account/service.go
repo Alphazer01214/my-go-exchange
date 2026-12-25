@@ -33,6 +33,9 @@ func (s *Service) GetAccounts(memberID int64, isSim bool) ([]entity.Account, int
 	var accounts []entity.Account
 	var total int64
 	q := s.db.Model(&entity.Account{}).Where("member_id = ? and is_simulation = ?", memberID, isSim)
+	if isSim {
+		q = q.Where("type = ?", constant.InstrumentTypeSpot)
+	}
 	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
@@ -44,9 +47,12 @@ func (s *Service) GetAccounts(memberID int64, isSim bool) ([]entity.Account, int
 
 func (s *Service) GetAccount(memberID int64, asset string, isSim bool) (*entity.Account, error) {
 	var account entity.Account
-	q := s.db.Where("member_id = ? AND asset = ? AND is_simulation = ?", memberID, asset, isSim).First(&account)
-	if q.Error != nil {
-		return nil, q.Error
+	q := s.db.Where("member_id = ? AND asset = ? AND is_simulation = ?", memberID, asset, isSim)
+	if isSim {
+		q = q.Where("type = ?", constant.InstrumentTypeSpot)
+	}
+	if err := q.First(&account).Error; err != nil {
+		return nil, err
 	}
 	return &account, nil
 }
@@ -56,6 +62,9 @@ func (s *Service) GetTransactions(memberID int64, symbol string, isSim bool, pag
 	var total int64
 	accountIDs := s.db.Model(&entity.Account{}).Select("id").
 		Where("member_id = ? and is_simulation = ?", memberID, isSim)
+	if isSim {
+		accountIDs = accountIDs.Where("type = ?", constant.InstrumentTypeSpot)
+	}
 	q := s.db.Model(&entity.Transaction{}).Where("member_id = ?", memberID).
 		Where("account_id in (?)", accountIDs)
 	if symbol != "" {
@@ -127,7 +136,7 @@ func (s *Service) Deposit(memberID int64, req DepositReq) error {
 		if err != nil {
 			return err
 		}
-		return Record(tx, memberID, req.Asset, acc.ID, constant.TxTypeDeposit, amount, decimal.Zero, acc.Balance, "success")
+		return Record(tx, acc, constant.TxTypeDeposit, amount, decimal.Zero, acc.Balance, "success")
 	})
 }
 
@@ -148,7 +157,7 @@ func (s *Service) Withdraw(memberID int64, req WithdrawReq) error {
 		if err != nil {
 			return err
 		}
-		return Record(tx, memberID, req.Asset, acc.ID, constant.TxTypeWithdraw, amount, decimal.Zero, acc.Balance, "success")
+		return Record(tx, acc, constant.TxTypeWithdraw, amount, decimal.Zero, acc.Balance, "success")
 	})
 }
 
@@ -218,7 +227,7 @@ func (s *Service) WithdrawChain(memberID int64, req WithdrawReq) error {
 		if err != nil {
 			return err
 		}
-		if err := Record(tx, memberID, req.Asset, acc.ID, constant.TxTypeWithdraw, amount, fee, acc.Balance, "success"); err != nil {
+		if err := Record(tx, acc, constant.TxTypeWithdraw, amount, fee, acc.Balance, "success"); err != nil {
 			return err
 		}
 		return tx.Model(&withdrawal).Updates(map[string]interface{}{

@@ -35,11 +35,11 @@ func ParseToken(token string, secret string) (*Claim, error) {
 	claim := &Claim{}
 	tkn, err := jwt.ParseWithClaims(token, claim, func(token *jwt.Token) (interface{}, error) {
 		return []byte(secret), nil
-	})
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
 	if err != nil {
 		return nil, err
 	}
-	if !tkn.Valid {
+	if !tkn.Valid || secret == "" || claim.Subject <= 0 || (claim.Role != RoleAdmin && claim.Role != RoleUser) {
 		return nil, errors.New("invalid token")
 	}
 	return claim, nil
