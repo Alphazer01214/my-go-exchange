@@ -113,7 +113,7 @@ func Load(serviceName string, port string) *Config {
 		}
 	}
 	for symbol, index := range config.Exchange.Indexes {
-		if !slices.Contains(config.Exchange.Symbols, symbol) || !slices.Contains(config.Binance.Symbols, index) {
+		if !slices.Contains(config.Exchange.Symbols, symbol) || (!slices.Contains(config.Binance.Symbols, index) && !(config.Internal(index) && config.Exchange.Indexes[index] == "")) {
 			panic("invalid perpetual index: " + symbol)
 		}
 	}

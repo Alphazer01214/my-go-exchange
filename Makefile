@@ -3,7 +3,7 @@
 GO ?= go
 PNPM ?= pnpm
 WEB := $(PNPM) --dir exchange-web
-BIN_DIR := .scratch/bin
+BIN_DIR := dist
 PKG ?= ./...
 TEST_ARGS ?=
 BOT_ARGS ?= -help
@@ -42,7 +42,8 @@ help:
 	@echo make run-tradebot     Show bot help. Explicit BOT_ARGS can place orders
 ifeq ($(OS),Windows_NT)
 	@echo make start             Build and start local services and web on 4173
-	@echo make start-bots        Same plus ETH and SOL orders on local acc29 test accounts
+	@echo make start-test        Start local stack with test funding enabled
+	@echo make start-bots        Start 1000 API users on internal spot and ETH perpetual markets
 	@echo make status / stop     Inspect or stop the managed stack
 	@echo Windows development: PG_PORT=$(PG_PORT) and PG_BIN=$(PG_BIN)
 	@echo make db-up            Start and migrate the development PostgreSQL instance
@@ -90,9 +91,9 @@ web-build:
 
 BINARIES := $(addprefix $(BIN_DIR)/,$(addsuffix $(EXE),$(COMMANDS)))
 ifeq ($(OS),Windows_NT)
-.PHONY: start start-bots stop status
-start start-bots: all
-start start-bots stop status:
+.PHONY: start start-bots start-test stop status
+start start-bots start-test: all
+start start-bots start-test stop status:
 	powershell.exe -NoProfile -NonInteractive -File scripts/local-stack.ps1 $@
 
 PS := powershell.exe -NoLogo -NoProfile -NonInteractive -Command

@@ -1,5 +1,7 @@
 .idea/
 .scratch/
+.local/
+/dist/
 .vscode/
 .DS_Store
 .openidea/

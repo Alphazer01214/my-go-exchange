@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 
 	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/exchange_api"
@@ -16,6 +17,15 @@ func main() {
 	db, err := database.Open(cfg.PostgresConfig)
 	if err != nil {
 		panic(err)
+	}
+	if os.Getenv("EXCHANGE_LOCAL_LOW_LATENCY") == "1" {
+		// Keep a bounded, warm pool during the local load test.
+		pool, err := db.DB()
+		if err != nil {
+			panic(err)
+		}
+		pool.SetMaxOpenConns(24)
+		pool.SetMaxIdleConns(24)
 	}
 	bus := mq.NewBus(cfg.KafkaConfig.Brokers)
 	defer bus.Close()

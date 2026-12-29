@@ -1,16 +1,24 @@
-param([ValidateSet('start','start-bots','status','stop')][string]$Action)
+param([ValidateSet('start','start-test','start-bots','status','stop')][string]$Action)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root
-$dir = "$root\.scratch\stack"
-$bin = "$root\.scratch\bin"
+$dir = "$root\.local\stack"
+$bin = "$root\dist"
 New-Item -ItemType Directory -Force $dir | Out-Null
 $env:GIN_MODE = 'release'
 $env:EXCHANGE_INTERNAL_TRADING = '1'
 $services = 'member','account','exchange_api','market','matching','social','settlement','simulation'
-$bots = @{
-    eth = '-symbol ETH/USDT -maker 4 -taker 5 -price 3000 -amount 5 -test-pair acc29eth'
-    sol = '-symbol SOL/USDT -maker 6 -taker 7 -price 150 -amount 50 -test-pair acc29sol'
+$bots = @{ tradebot = '-mode run' }
+$keyFile = "$root\.local\fund.key"
+if ($Action -eq 'start-bots' -or $Action -eq 'start-test') {
+    if (!(Test-Path $keyFile)) {
+        $random = New-Object byte[] 32
+        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($random)
+        [IO.File]::WriteAllText($keyFile, [Convert]::ToBase64String($random))
+    }
+    $env:EXCHANGE_LOCAL_LOW_LATENCY = '1'
+    $env:EXCHANGE_TEST_FUND = '1'
+    $env:EXCHANGE_TEST_FUND_KEY = [IO.File]::ReadAllText($keyFile)
 }
 $names = @('web') + $services + @('kafka','redis')
 $redis = 'D:\Code\redis'
@@ -19,18 +27,30 @@ function Get-ManagedProcess($name) {
     if (!(Test-Path "$dir\$name.json")) { return }
     $r = Get-Content "$dir\$name.json" -Raw | ConvertFrom-Json
     $p = Get-Process -Id $r.id -ErrorAction SilentlyContinue
-    if ($p -and $p.Path -eq $r.path -and $p.StartTime.ToFileTimeUtc().ToString() -eq $r.time) { $p }
+    # A 32-bit PowerShell cannot read Path for a 64-bit child. Check the
+    # creation time as well as PID and name to guard against PID reuse.
+    if (!$p -or !$p.StartTime -or $p.StartTime.ToFileTimeUtc().ToString() -ne $r.time) { return }
+    if ($p.ProcessName -ne [IO.Path]::GetFileNameWithoutExtension($r.path)) { return }
+    if ($p.Path -and $p.Path -ne $r.path) { return }
+    $p
 }
 
 function Start-Component($name,$exe,$arguments='',$cwd=$root) {
     $opts = @{
-        FilePath=$exe; WorkingDirectory=$cwd; WindowStyle='Hidden'; PassThru=$true
+        FilePath=(Get-Command $exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        WorkingDirectory=$cwd; WindowStyle='Hidden'; PassThru=$true
         RedirectStandardError="$dir\$name.err"; RedirectStandardOutput="$dir\$name.log"
     }
     if ($arguments) { $opts.ArgumentList = $arguments }
     $p = Start-Process @opts
-    @{id=$p.Id; path=$p.Path; time=$p.StartTime.ToFileTimeUtc().ToString()} |
-        ConvertTo-Json | Set-Content "$dir\$name.json"
+    try {
+        if ($p.HasExited) { throw "$name exited ($($p.ExitCode)). See $dir\$name.err" }
+        @{id=$p.Id; path=$opts.FilePath; time=$p.StartTime.ToFileTimeUtc().ToString()} |
+            ConvertTo-Json | Set-Content -LiteralPath "$dir\$name.json"
+    } catch {
+        if (!$p.HasExited) { Stop-Process -InputObject $p }
+        throw
+    }
 }
 
 function Test-Port($port) {
@@ -56,13 +76,33 @@ function Stop-Component($name) {
     if (!$p.WaitForExit(10000)) { throw "$name did not exit" }
 }
 
+function Test-TradingStarted($name) {
+    $log = "$dir\$name.err"
+    if (Test-Path -LiteralPath $log) {
+        return Select-String -LiteralPath $log -Quiet -Pattern 'starting [0-9]+ users ramp='
+    }
+    return $false
+}
+
+function Wait-Tradebot($name) {
+    while ($true) {
+        if (!(Get-ManagedProcess $name)) {
+            $reason = Get-Content -LiteralPath "$dir\$name.err" -Tail 1
+            throw "$name exited during initialization. $reason (see $dir\$name.err)"
+        }
+        if (Test-TradingStarted $name) { return }
+        Start-Sleep -Milliseconds 500
+    }
+}
+
 function Stop-Stack {
     foreach ($name in $bots.Keys) { Stop-Component $name }
     foreach ($name in $bots.Keys) {
         if (Test-Path "$dir\$name.json") {
-            $params = $bots[$name].Split(' ')
-            & "$bin\tradebot.exe" -cancel-only @params
-            if ($LASTEXITCODE) { throw "Check $name orders before stopping settlement" }
+            if (Test-TradingStarted $name) {
+                & "$bin\tradebot.exe" -mode cancel
+                if ($LASTEXITCODE) { throw "Check $name orders before stopping settlement" }
+            }
             Remove-Item -LiteralPath "$dir\$name.json"
         }
     }
@@ -74,7 +114,7 @@ function Stop-Stack {
 }
 
 if ($Action -eq 'stop') { Stop-Stack; return }
-foreach ($name in $names + @('eth','sol')) {
+foreach ($name in $names + @('tradebot')) {
     $p = Get-ManagedProcess $name
     if ($Action -eq 'status') {
         if ($p) { Write-Host "$name running PID $($p.Id)" } else { Write-Host "$name unmanaged or stopped" }
@@ -97,10 +137,14 @@ try {
     Start-Component web node 'node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4173 --strictPort' "$root\exchange-web"
     Wait-Component web 4173 'http://127.0.0.1:4173/api/v1/market/instruments'
     if ($Action -eq 'start-bots') {
-        foreach ($name in $bots.Keys) { Start-Component $name "$bin\tradebot.exe" $bots[$name] }
+        foreach ($name in $bots.Keys) {
+            Start-Component $name "$bin\tradebot.exe" $bots[$name]
+            Write-Host "Preparing tradebot accounts. Progress: $dir\$name.err"
+            Wait-Tradebot $name
+        }
     }
     Start-Sleep 1
-    foreach ($name in $names + @('eth','sol')) {
+    foreach ($name in $names + @('tradebot')) {
         if ((Test-Path "$dir\$name.json") -and !(Get-ManagedProcess $name)) { throw "Check $dir\$name.err" }
     }
     Write-Host "http://127.0.0.1:4173  Logs: $dir"

@@ -1,221 +1,200 @@
-// Package tradebot submits ordinary spot orders to the exchange.
 package tradebot
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
-	"my-go-exchange/internal/constant"
-	"my-go-exchange/internal/entity"
-	"my-go-exchange/internal/exchange_api"
-	"my-go-exchange/internal/platform/config"
-
-	"github.com/shopspring/decimal"
-	"gorm.io/gorm"
+	"gopkg.in/yaml.v3"
 )
 
-type Bot struct {
-	svc          *exchange_api.Service
-	inst         entity.Instrument
-	maker, taker int64
-	mid, qty     decimal.Decimal
+const stateDir = ".local/tradebot"
+
+type profile struct{ Users, Orders, Requests, Speed int }
+
+type config struct {
+	Profile, Host string
+	Profiles      map[string]profile
+	Seed          int64
+	Workers       int `yaml:"bootstrap_workers"`
+	MaxOpen       int `yaml:"max_open"`
+	Inflight      int `yaml:"max_inflight"`
+	Ramp, Report  time.Duration
+	Markets       []marketConfig
 }
 
-func New(db *gorm.DB, cfg *config.Config, bus exchange_api.Publisher, symbol string, maker, taker int64, mid, qty decimal.Decimal) (*Bot, error) {
-	if !cfg.SupportsSpot(symbol, false) {
-		return nil, errors.New("tradebot requires an internal spot symbol")
-	}
-	var inst entity.Instrument
-	if err := db.Where("symbol=? AND type=? AND enable AND enable_exchange", symbol, constant.InstrumentTypeSpot).First(&inst).Error; err != nil {
-		return nil, err
-	}
-	if maker <= 0 || taker <= 0 || maker == taker || !inst.PriceTick.IsPositive() || !inst.AmountStep.IsPositive() ||
-		mid.LessThanOrEqual(inst.PriceTick.Mul(decimal.NewFromInt(constant.TradebotMinMidTicks))) || !mid.Mod(inst.PriceTick).IsZero() ||
-		!qty.IsPositive() || !qty.Mod(inst.AmountStep.Mul(decimal.NewFromInt(constant.TradebotTakerDivisor))).IsZero() ||
-		qty.Div(decimal.NewFromInt(constant.TradebotTakerDivisor)).LessThan(inst.MinVolume) ||
-		(inst.MaxVolume.IsPositive() && qty.Mul(decimal.NewFromInt(constant.TradebotLevels)).GreaterThan(inst.MaxVolume)) {
-		return nil, errors.New("invalid bot members, price or amount for instrument")
-	}
-	for _, id := range []int64{maker, taker} {
-		var count int64
-		if err := db.Model(&entity.Account{}).Where("member_id=? AND type=? AND is_simulation=false AND enable AND asset IN ?", id, inst.Type, []string{inst.BaseAsset, inst.QuoteAsset}).Count(&count).Error; err != nil {
-			return nil, err
-		}
-		if count != 2 {
-			return nil, fmt.Errorf("member %d requires enabled spot accounts for %s and %s", id, inst.BaseAsset, inst.QuoteAsset)
-		}
-	}
-	return &Bot{svc: exchange_api.NewService(db, cfg, bus), inst: inst, maker: maker, taker: taker, mid: mid, qty: qty}, nil
+type marketConfig struct {
+	Symbol, Type   string
+	Anchor, Weight int
 }
 
-type quote struct {
-	side       string
-	price, qty decimal.Decimal
+type bot struct {
+	c                config
+	users            []*user
+	pool             chan struct{}
+	http             *http.Client
+	key              string
+	seed             []byte
+	requests, orders limiter
+	metrics          metrics
+	marketsLive      []*market
+	speed            int
 }
 
-// Move the best quotes by one instrument tick every three rounds.
-func (b *Bot) ladder(round int64) []quote {
-	offset := round / constant.TradebotRoundsPerTick % (4 * constant.TradebotMaxOffsetTicks)
-	if offset > 2*constant.TradebotMaxOffsetTicks {
-		offset = 4*constant.TradebotMaxOffsetTicks - offset
-	}
-	var quotes []quote
-	for level := int64(1); level <= constant.TradebotLevels; level++ {
-		mid, distance := b.mid, constant.TradebotLevelTicks*level+constant.TradebotMaxOffsetTicks
-		if level == 1 {
-			mid = mid.Add(b.inst.PriceTick.Mul(decimal.NewFromInt(offset - constant.TradebotMaxOffsetTicks)))
-			distance = constant.TradebotLevelTicks
-		}
-		gap := b.inst.PriceTick.Mul(decimal.NewFromInt(distance))
-		qty := b.qty.Mul(decimal.NewFromInt(level))
-		quotes = append(quotes, quote{constant.OrderSideBuy, mid.Sub(gap), qty}, quote{constant.OrderSideSell, mid.Add(gap), qty})
-	}
-	return quotes
+type user struct {
+	b    *bot
+	id   int
+	name string
+	s    session
+	state
 }
 
-func (b *Bot) place(id int64, q quote, clientID int64) error {
-	amount := q.qty
-	if q.side == constant.OrderSideBuy {
-		amount = amount.Mul(q.price)
-	}
-	_, err := b.svc.Spot(id, exchange_api.PlaceSpotOrderReq{
-		ClientID: clientID, Symbol: b.inst.Symbol, OrderSide: q.side, OrderType: constant.OrderTypeLimit,
-		Price: q.price.String(), Amount: amount.String(), IsSim: false,
-	})
-	return err
-}
-
-// 只管理本策略的委托编号段，其他挂单仍有正常撮合优先级。
-func (b *Bot) open(ctx context.Context, id int64) ([]entity.Order, error) {
-	orders, err := b.svc.ListOpen(ctx, id, b.inst.Symbol, false)
-	if err != nil {
-		return nil, err
-	}
-	own := orders[:0]
-	for _, o := range orders {
-		if o.InstrumentType == constant.InstrumentTypeSpot && o.ClientID >= constant.TradebotClientBase && o.ClientID < constant.TradebotClientEnd {
-			own = append(own, o)
-		}
-	}
-	return own, nil
-}
-
-func (b *Bot) Step(ctx context.Context, now time.Time) error {
-	round := now.UnixMilli() / constant.TradebotInterval.Milliseconds()
-	firstID := constant.TradebotClientBase + round*constant.TradebotIDsPerRound
-	quotes := b.ladder(round)
-	open, err := b.open(ctx, b.maker)
+func Run(ctx context.Context, path, mode, which string, duration, ramp time.Duration) error {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	var keep [constant.TradebotLevels * 2]bool
-	pendingCancel := false
-	for _, o := range open {
-		found := false
-		if now.Sub(time.UnixMilli(o.CreatedAt)) < constant.TradebotOrderLifetime {
-			for i, q := range quotes {
-				if !keep[i] && o.OrderSide == q.side && o.Price.Equal(q.price) {
-					keep[i] = true
-					found = true
-					break
-				}
-			}
-		}
-		if !found {
-			pendingCancel = true
-			if err := b.svc.CancelOrder(b.maker, o.OrderID); err != nil {
-				return err
-			}
-		}
-	}
-	leftovers, err := b.open(ctx, b.taker)
-	if err != nil {
+	var c config
+	if err = yaml.Unmarshal(data, &c); err != nil {
 		return err
 	}
-	for _, o := range leftovers {
-		if err := b.svc.CancelOrder(b.taker, o.OrderID); err != nil {
+	if which == "" {
+		which = c.Profile
+	}
+	p := c.Profiles[which]
+	if ramp >= 0 {
+		c.Ramp = ramp
+	} else if p.Users < 1000 {
+		c.Ramp = c.Ramp * time.Duration(p.Users) / 1000
+	}
+	if p.Users < 1 || p.Users > 1000 || p.Requests < 1 || p.Orders < 1 || c.Inflight < 1 || c.MaxOpen < 1 || c.Workers < 1 || duration < 0 || c.Ramp < 0 || c.Report <= 0 || len(c.Markets) == 0 || (c.Host != "127.0.0.1" && c.Host != "localhost") {
+		return errors.New("invalid local profile")
+	}
+	switch mode {
+	case "init", "run", "cancel", "status", "close-positions":
+	default:
+		return errors.New("unknown mode")
+	}
+	create := mode == "init" || mode == "run"
+	key := os.Getenv("EXCHANGE_TEST_FUND_KEY")
+	if key == "" {
+		k, _ := os.ReadFile(".local/fund.key")
+		key = strings.TrimSpace(string(k))
+	}
+	if create && len(key) < 32 {
+		return errors.New("start local stack with make start-test first")
+	}
+	if err = os.MkdirAll(stateDir, 0700); err != nil {
+		return err
+	}
+	const secret = stateDir + "/seed"
+	seed, err := os.ReadFile(secret)
+	if os.IsNotExist(err) {
+		// Preserve the identity of installations created before the dist layout.
+		seed, err = os.ReadFile(".scratch/tradebot/seed")
+		if create && os.IsNotExist(err) {
+			seed = make([]byte, 32)
+			_, err = rand.Read(seed)
+		}
+		if err != nil {
 			return err
 		}
+		if err = os.WriteFile(secret, seed, 0600); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
 	}
-	// 等撤单完成再替换报价，避免新旧挂单同时冻结或机器人相互成交。
-	if pendingCancel || len(leftovers) > 0 {
-		return nil
+	if len(seed) != 32 {
+		return errors.New("invalid credential seed")
 	}
-	for i, q := range quotes {
-		if !keep[i] {
-			if err := b.place(b.maker, q, firstID+int64(i)); err != nil {
+	transport := &http.Transport{MaxIdleConns: c.Inflight * 4, MaxIdleConnsPerHost: c.Inflight, IdleConnTimeout: time.Minute}
+	defer transport.CloseIdleConnections()
+	b := &bot{c: c, seed: seed, key: key, pool: make(chan struct{}, c.Inflight), http: &http.Client{Timeout: 15 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	b.speed = max(1, p.Speed)
+	b.requests.rate = p.Requests
+	b.orders.rate = p.Orders
+	for i := 1; i <= p.Users; i++ {
+		u := &user{b: b, id: i, name: fmt.Sprintf("tradebot%04d", i)}
+		b.users = append(b.users, u)
+	}
+	log.Printf("mode=%s profile=%s users=%d", mode, which, p.Users)
+	var ready atomic.Int64
+	err = b.each(ctx, c.Workers, func(ctx context.Context, u *user) error {
+		data, _ := os.ReadFile(stateDir + "/" + u.name + ".json")
+		if json.Unmarshal(data, &u.s) != nil || u.s.Member.Username != u.name {
+			u.s = session{}
+		}
+		if u.s.Token == "" || time.Now().After(u.s.Renew) {
+			if err := u.auth(ctx, create); err != nil {
 				return err
 			}
 		}
+		var me struct {
+			ID       int64
+			Username string
+		}
+		if err := u.call(ctx, "/member/me", nil, &me); err != nil {
+			return err
+		}
+		if me.Username != u.name || me.ID != u.s.Member.ID {
+			return errors.New("unexpected user")
+		}
+		if create {
+			if err := u.call(ctx, "/accounts/test/fund", object{}, nil); err != nil {
+				return err
+			}
+		}
+		if n := ready.Add(1); n%100 == 0 || int(n) == p.Users {
+			log.Printf("ready=%d/%d", n, p.Users)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	// 每次最优档变化后的下一轮才放主动单。
-	if round%constant.TradebotRoundsPerTick != 1 {
+	if mode == "init" {
 		return nil
 	}
-	// Stay one tick inside the maker quotes. Only better opposing prices can fill.
-	q := quotes[1]
-	q.side = constant.OrderSideBuy
-	q.price = q.price.Sub(b.inst.PriceTick)
-	if round%2 != 0 {
-		q = quotes[0]
-		q.side = constant.OrderSideSell
-		q.price = q.price.Add(b.inst.PriceTick)
-	}
-	q.qty = q.qty.Div(decimal.NewFromInt(constant.TradebotTakerDivisor))
-	return b.place(b.taker, q, firstID+constant.TradebotTakerOffset)
+	return b.execute(ctx, mode, duration)
 }
 
-func (b *Bot) Run(ctx context.Context) {
-	timer := time.NewTicker(constant.TradebotInterval)
-	defer timer.Stop()
-	for ctx.Err() == nil {
-		if err := b.Step(ctx, time.Now()); err != nil {
-			log.Printf("tradebot: %v", err)
-		}
-		select {
-		case <-ctx.Done():
-		case <-timer.C:
-		}
-	}
-	if err := b.CancelOpen(); err != nil {
-		log.Printf("tradebot shutdown: %v", err)
-	}
-}
-
-// CancelOpen also supports cleanup after a process was stopped on Windows.
-func (b *Bot) CancelOpen() error {
-	var errs []error
-	for _, id := range []int64{b.maker, b.taker} {
-		orders, err := b.open(context.Background(), id)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		for _, o := range orders {
-			if err := b.svc.CancelOrder(id, o.OrderID); err != nil {
-				errs = append(errs, err)
-			}
-		}
-	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (b *bot) each(parent context.Context, n int, fn func(context.Context, *user) error) error {
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	for _, id := range []int64{b.maker, b.taker} {
-		for {
-			orders, err := b.open(ctx, id)
-			if err != nil || len(orders) == 0 {
-				if err != nil {
-					return err
-				}
-				break
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
+	var wg sync.WaitGroup
+	var once sync.Once
+	var first error
+	jobs := make(chan *user, len(b.users))
+	for _, u := range b.users {
+		jobs <- u
 	}
-	return nil
+	close(jobs)
+	for i := 0; i < n; i++ {
+		wg.Go(func() {
+			for u := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				if err := fn(ctx, u); err != nil {
+					once.Do(func() { first = fmt.Errorf("%s: %w", u.name, err); cancel() })
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if first != nil {
+		return first
+	}
+	return parent.Err()
 }

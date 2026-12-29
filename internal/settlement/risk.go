@@ -32,7 +32,7 @@ func (s *Service) handleMark(ctx context.Context, _, value any) error {
 		return nil
 	}
 	for symbol, index := range s.cfg.Exchange.Indexes {
-		if q.Symbol != index {
+		if q.Symbol != index || s.cfg.Internal(index) {
 			continue
 		}
 		mark := q.BidPrice.Add(q.AskPrice).DivRound(decimal.NewFromInt(2), constant.DecimalScale)
@@ -103,24 +103,24 @@ func (s *Service) riskCycle(tx *gorm.DB) error {
 			return err
 		}
 	}
+	// Group once while holding the risk snapshot instead of rescanning the
+	// entire order book for every account.
+	positionsByAccount := make(map[int64][]entity.Position)
+	ordersByAccount := make(map[int64][]entity.Order)
+	for _, p := range positions {
+		positionsByAccount[p.AccountID] = append(positionsByAccount[p.AccountID], p)
+	}
+	for _, o := range open {
+		ordersByAccount[o.AccountID] = append(ordersByAccount[o.AccountID], o)
+	}
 	for i := range accounts {
 		a := &accounts[i]
-		var owned []entity.Position
+		owned, orders := positionsByAccount[a.ID], ordersByAccount[a.ID]
 		stale := false
-		for _, p := range positions {
-			if p.AccountID != a.ID {
-				continue
-			}
+		for _, p := range owned {
 			if !position.Fresh(insts[p.Symbol], now) {
 				stale = true
 				break
-			}
-			owned = append(owned, p)
-		}
-		var orders []entity.Order
-		for _, o := range open {
-			if o.AccountID == a.ID {
-				orders = append(orders, o)
 			}
 		}
 		if stale {
@@ -296,4 +296,46 @@ func liquidate(tx *gorm.DB, a *entity.Account, p *entity.Position, inst *entity.
 		return err
 	}
 	return tx.Create(&entity.OrderCommand{OrderID: o.OrderID, Topic: constant.TopicPlaceOrder}).Error
+}
+
+// Price discovery follows the matching engine independently of ledger lag.
+// A replay cannot extend the original print's lifetime.
+func (s *Service) handleInternalMark(ctx context.Context, key, value any) error {
+	source := string(key.([]byte))
+	if !s.cfg.SupportsSpot(source, false) {
+		return nil
+	}
+	var trades []entity.TradeEvent
+	if err := json.Unmarshal(value.([]byte), &trades); err != nil {
+		return nil
+	} // legacy cancel
+	tr := latestPrint(trades, source, time.Now().UnixMilli())
+	if tr == nil {
+		return nil
+	}
+	for sym, index := range s.cfg.Exchange.Indexes {
+		if index == source {
+			if err := s.db.WithContext(ctx).Model(&entity.Instrument{}).Where("symbol=? AND type=? AND mark_at<?", sym, constant.InstrumentTypePerpetual, tr.CreatedAt).UpdateColumns(map[string]any{"mark_price": tr.Price, "mark_at": tr.CreatedAt}).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func latestPrint(trades []entity.TradeEvent, source string, now int64) *entity.TradeEvent {
+	var latest *entity.TradeEvent
+	for i := range trades {
+		t := &trades[i]
+		age := now - t.CreatedAt
+		if t.Symbol != source || t.TradeID == "" || t.BuyOrderID == "" || t.SellOrderID == "" || t.BuyOrderID == t.SellOrderID ||
+			age > constant.QuoteMaxAge.Milliseconds() || age < -constant.QuoteClockSkew.Milliseconds() ||
+			!t.Price.IsPositive() || !t.Amount.IsPositive() || !t.Turnover.IsPositive() || !t.Price.Mul(t.Amount).Round(constant.DecimalScale).Equal(t.Turnover) {
+			continue
+		}
+		if latest == nil || t.CreatedAt >= latest.CreatedAt {
+			latest = t
+		}
+	}
+	return latest
 }

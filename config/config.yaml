@@ -35,6 +35,7 @@ simulation:
 
 # Internal markets for isolated integration. Opt in with EXCHANGE_INTERNAL_TRADING=1.
 exchange:
-  symbols: ["ETH/USDT", "SOL/USDT", "BTCUSDT"]
+  symbols: ["ETH/USDT", "SOL/USDT", "ETHUSDT", "BTCUSDT"]
   indexes:
+    ETHUSDT: "ETH/USDT"
     BTCUSDT: "BTC/USDT"

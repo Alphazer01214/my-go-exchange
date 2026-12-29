@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 	"sync"
 	"time"
 
@@ -35,6 +36,10 @@ func (b *Bus) writer(topic string) *kafka.Writer {
 		RequiredAcks:           kafka.RequireAll,
 		AllowAutoTopicCreation: true,
 		BatchTimeout:           constant.KafkaBatchTimeout,
+	}
+	// Local synchronous publishers wait for the ack before submitting the next message.
+	if os.Getenv("EXCHANGE_LOCAL_LOW_LATENCY") == "1" {
+		w.BatchSize = 1
 	}
 	a, _ := b.writers.LoadOrStore(topic, w)
 	return a.(*kafka.Writer)
@@ -75,6 +80,11 @@ func (b *Bus) Consume(ctx context.Context, group string, topic string, handler f
 		case <-time.After(constant.KafkaRetryDelay):
 		}
 	}
+	offset := int64(kafka.FirstOffset)
+	// A new mark subscriber needs live prints only. Durable consumers still replay.
+	if group == constant.GroupInternalMark {
+		offset = kafka.LastOffset
+	}
 	reader := kafka.NewReader(kafka.ReaderConfig{
 		Brokers:                b.brokers,
 		GroupID:                group,
@@ -84,7 +94,7 @@ func (b *Bus) Consume(ctx context.Context, group string, topic string, handler f
 		MinBytes:               1,
 		MaxBytes:               constant.KafkaMaxBytes,
 		CommitInterval:         0,
-		StartOffset:            kafka.FirstOffset,
+		StartOffset:            offset,
 	})
 	go func() {
 		<-ctx.Done()

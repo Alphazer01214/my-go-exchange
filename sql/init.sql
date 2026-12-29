@@ -356,3 +356,13 @@ create index if not exists idx_active_contract on exchange."order"(account_id, s
     where instrument_type='perpetual' and status in ('new','partial');
 create unique index if not exists ui_funding_period on accounts.transaction(account_id,message)
     where tx_type='funding';
+
+-- Local API load testing. Funding remains opt-in.
+create unique index if not exists ui_test_grant on accounts.transaction(account_id) where tx_type='test_grant';
+create index if not exists idx_internal_open_member on exchange."order"(member_id) where status in ('new','partial');
+insert into exchange.instrument (
+                                 symbol, type, base_asset, quote_asset,settle_asset, base_step, quote_step, price_tick, amount_step, min_volume, max_volume, funding_fee_rate, maker_fee_rate, taker_fee_rate, buy_fee_rate, sell_fee_rate, max_leverage, contract_multiplier, funding_interval, maintenance_margin_rate, enable, enable_exchange, enable_market_buy, enable_market_sell, created_at, updated_at
+)
+values
+    ('ETHUSDT', 'perpetual', 'ETH', 'USDT', 'USDT', 0.0001, 0.01, 0.01, 0.0001, 0.0001, 100, 0.0001, 0.0001, 0.0001, 0.0001, 0.0001, 100, 1, 3600, 0.005, true, true, true, true, extract(epoch from now()), extract(epoch from now()))
+on conflict (symbol) do nothing;

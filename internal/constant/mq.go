@@ -32,6 +32,7 @@ const (
 	GroupMatching       = "matching"
 	GroupSettlement     = "exchange"
 	GroupSettlementMark = "settlement-mark"
+	GroupInternalMark   = "internal-spot-mark"
 )
 
 const (

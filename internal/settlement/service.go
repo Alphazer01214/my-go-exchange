@@ -31,6 +31,12 @@ func NewService(db *gorm.DB, cfg *config.Config, bus *mq.Bus) *Service {
 func (s *Service) Start() {
 	if len(s.cfg.Exchange.Indexes) > 0 {
 		go s.bus.Consume(context.Background(), constant.GroupSettlementMark, constant.TopicQuote, s.handleMark)
+		for _, source := range s.cfg.Exchange.Indexes {
+			if s.cfg.SupportsSpot(source, false) {
+				go s.bus.Consume(context.Background(), constant.GroupInternalMark, constant.TopicTrade, s.handleInternalMark)
+				break
+			}
+		}
 		go s.runRisk(context.Background())
 	}
 	go s.bus.Consume(context.Background(), constant.GroupSettlement, constant.TopicSimulationExecution, s.handleSimulation)

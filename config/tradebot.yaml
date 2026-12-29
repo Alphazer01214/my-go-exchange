@@ -1,0 +1,18 @@
+profile: high
+host: 127.0.0.1
+seed: 2026
+bootstrap_workers: 10
+max_inflight: 64
+max_open: 30
+ramp: 90s
+report: 10s
+profiles:
+  smoke: {users: 10, orders: 20, requests: 50}
+  light: {users: 100, orders: 100, requests: 300}
+  normal: {users: 500, speed: 2, orders: 500, requests: 1000}
+  high: {users: 1000, speed: 2, orders: 1000, requests: 2000}
+  stress: {users: 1000, speed: 4, orders: 3000, requests: 5000}
+markets:
+  - {symbol: ETH/USDT, type: spot, anchor: 3000, weight: 30}
+  - {symbol: SOL/USDT, type: spot, anchor: 150, weight: 25}
+  - {symbol: ETHUSDT, type: perpetual, weight: 45}

@@ -1,109 +1,151 @@
 package tradebot
 
 import (
-	"os"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
-	"my-go-exchange/internal/platform/config"
-	"my-go-exchange/internal/platform/database"
 
 	"github.com/shopspring/decimal"
 )
 
-func TestQuotes(t *testing.T) {
-	b := Bot{inst: entity.Instrument{PriceTick: decimal.New(1, -2)}, mid: decimal.NewFromInt(100), qty: decimal.NewFromInt(2)}
-	for round := int64(0); round < 120; round++ {
-		q := b.ladder(round)
-		if len(q) != 8 || !q[0].price.LessThan(q[1].price) {
-			t.Fatal(q)
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func testUser(t *testing.T, handler func(*http.Request) string) *user {
+	b := &bot{c: config{Host: "127.0.0.1"}, pool: make(chan struct{}, 1)}
+	b.orders.rate = 1000
+	b.requests.rate = 2000
+	b.http = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "Bearer sample" || r.URL.Query().Get("is_sim") != "false" {
+			t.Fatal("missing identity or environment")
 		}
-		for i, v := range q {
-			if !v.price.IsPositive() || !v.price.Mod(b.inst.PriceTick).IsZero() || !v.qty.IsPositive() {
-				t.Fatal(v)
-			}
-			if i > 1 && (i%2 == 0 && !v.price.LessThan(q[i-2].price) || i%2 == 1 && !v.price.GreaterThan(q[i-2].price)) {
-				t.Fatal(q)
-			}
-		}
-	}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(handler(r)))}, nil
+	})}
+	u := &user{b: b, id: 1, s: session{Token: "sample", Renew: time.Now().Add(time.Hour)}}
+	u.s.Member.ID = 9
+	u.setup()
+	return u
 }
 
-// Use the existing development schema, rollback all orders and never send to Kafka.
-func TestSpotOrders(t *testing.T) {
-	if os.Getenv("EXCHANGE_API_TEST") != "1" || os.Getenv("EXCHANGE_PG_USER") != "exchange_dev" {
-		t.Skip("use scripts/dev-db.ps1 and EXCHANGE_API_TEST=1")
-	}
-	t.Chdir("../..")
-	cfg := config.Load("test", "")
-	check := func(err error) {
-		t.Helper()
-		if err != nil {
+func TestAPIOrderUnits(t *testing.T) {
+	var calls int
+	u := testUser(t, func(r *http.Request) string {
+		var in object
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			t.Fatal(err)
+		}
+		if r.URL.Port() != "6003" || r.Method != "POST" || in["is_sim"] != false || in["client_id"].(float64) < float64(constant.TradebotClientBase) {
+			t.Fatal(in)
+		}
+		want := []string{"6000", "2", "2"}[calls]
+		if in["amount"] != want {
+			t.Fatal(in)
+		}
+		if calls == 2 && (in["position_side"] != "short" || in["amount_unit"] != "base" || in["leverage"] != "20" || !strings.HasSuffix(r.URL.Path, "/perpetual")) {
+			t.Fatal(in)
+		}
+		calls++
+		return `{"code":0,"data":{"order_id":"one","status":"new"}}`
+	})
+	u.balance = map[string]num{"ETH": integer(3), "USDT": integer(6000)}
+	m := &market{Instrument: entity.Instrument{Type: "spot", Symbol: "ETH/USDT", BaseAsset: "ETH", QuoteAsset: "USDT", AmountStep: decimal.New(1, -4)}}
+	for i := range 3 {
+		if i == 2 {
+			m.Type = "perpetual"
+			m.Symbol = "ETHUSDT"
+		}
+		if err := u.submit(t.Context(), m, i == 0, integer(3000), integer(2), "short", "cross", integer(20)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if cfg.PostgresConfig.Host != "127.0.0.1" {
-		t.Fatal("local dev cluster required")
+	if calls != 3 {
+		t.Fatal(calls)
 	}
-	admin, err := database.Open(cfg.PostgresConfig)
-	check(err)
-	pool, err := admin.DB()
-	check(err)
-	defer pool.Close()
+}
 
-	tx := admin.Begin()
-	check(tx.Error)
-	defer tx.Rollback()
-	var ids []int64
-	for range 2 {
-		member := entity.Member{}
-		check(tx.Create(&member).Error)
-		ids = append(ids, member.ID)
-		for _, asset := range []string{"BTC", "USDT"} {
-			amount := decimal.NewFromInt(100000)
-			check(tx.Create(&entity.Account{MemberID: member.ID, Type: "spot", Asset: asset, Balance: amount, Available: amount, Enable: true}).Error)
+func TestOnlyOwnedOrders(t *testing.T) {
+	u := testUser(t, func(r *http.Request) string {
+		if r.URL.Path == "/api/v1/accounts" {
+			if r.URL.Port() != "6002" {
+				t.Fatal(r.URL)
+			}
+			return `{"data":{"accounts":[]}}`
+		}
+		return `{"data":[{"member_id":9,"client_id":12},{"member_id":8,"client_id":8000000000000001},{"member_id":9,"client_id":8000000000000002,"is_simulation":true},{"member_id":9,"client_id":8000000000000003,"order_id":"own"}]}`
+	})
+	if err := u.openOrders(t.Context()); err != nil || len(u.open) != 1 || u.open[0].OrderID != "own" {
+		t.Fatal(err, u.open)
+	}
+	if err := u.funds(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUserDistribution(t *testing.T) {
+	var spot, contract int
+	counts := map[string]int{}
+	for i := 1; i <= 1000; i++ {
+		u := user{id: i, b: &bot{}}
+		u.setup()
+		if u.spot {
+			spot++
+		}
+		if u.contract {
+			contract++
+		}
+		if u.style.name == "leveraged" && !u.contract {
+			t.Fatal("leveraged user missing contract")
+		}
+		counts[u.style.name]++
+		a, b := u.clientID(), u.clientID()
+		if a >= b || b >= constant.TradebotClientEnd {
+			t.Fatal(a, b)
 		}
 	}
-	// Use a private in-process config and the transaction's outbox. No command
-	// can be seen by a running dispatcher before this transaction rolls back.
-	cfg.Binance.Symbols = nil
-	cfg.Exchange.Symbols = []string{"BTC/USDT"}
-	topics := func() []string {
-		t.Helper()
-		var events []string
-		check(tx.Table("exchange.order_outbox AS c").Joins(`JOIN exchange."order" AS o ON o.order_id=c.order_id`).
-			Where("o.member_id IN ? AND NOT o.is_simulation AND o.symbol=?", ids, "BTC/USDT").Order("c.id").Pluck("c.topic", &events).Error)
-		return events
+	if spot != 700 || contract != 650 || len(counts) != 7 || counts["maker"] != 150 {
+		t.Fatal(spot, contract, counts)
 	}
-	b, err := New(tx, cfg, nil, "BTC/USDT", ids[0], ids[1], decimal.NewFromInt(100), decimal.NewFromInt(2))
-	check(err)
-	now := time.Now().Truncate(12 * time.Second).Add(constant.TradebotInterval)
-	check(b.Step(t.Context(), now))
-	events := topics()
-	if len(events) != 9 {
-		t.Fatalf("want eight quotes and an active order, got %v", events)
+}
+
+func TestMarkExpiry(t *testing.T) {
+	m := market{Instrument: entity.Instrument{Type: "perpetual"}}
+	m.update(depth{})
+	m.setMark(mark{integer(100), time.Now().Add(-time.Minute).UnixMilli()})
+	if m.reference(m.snapshot()).IsPositive() {
+		t.Fatal("stale mark")
 	}
-	for _, topic := range events {
-		if topic != constant.TopicPlaceOrder {
-			t.Fatal(topic)
+	m.setMark(mark{integer(101), time.Now().UnixMilli()})
+	m.setMark(mark{integer(102), 1})
+	if !m.reference(m.snapshot()).Equal(integer(101)) {
+		t.Fatal("mark regressed")
+	}
+}
+
+func TestOrderAcknowledgementAtShutdown(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	u := testUser(t, func(r *http.Request) string {
+		stop()
+		if r.Context().Err() != nil {
+			t.Error("interrupted an in-flight order")
 		}
+		return `{"code":0,"data":{"order_id":"committed"}}`
+	})
+	if err := u.call(ctx, "/exchange/order/place/spot", object{}, nil); err != nil {
+		t.Fatal(err)
 	}
-	check(b.Step(t.Context(), now.Add(constant.TradebotInterval)))
-	events = topics()
-	if len(events) != 10 || events[9] != constant.TopicCancelOrder {
-		t.Fatal(events)
+	if u.b.metrics.counts["accepted"] != 1 {
+		t.Fatal("lost acknowledgement")
 	}
-	open, err := b.open(t.Context(), ids[0])
-	check(err)
-	if len(open) != 8 {
-		t.Fatal(len(open))
-	}
-	check(b.Step(t.Context(), now.Add(4*time.Second)))
-	// Pending cancels prevent replacement orders until settlement completes.
-	events = topics()
-	if len(events) != 12 || events[10] != constant.TopicCancelOrder || events[11] != constant.TopicCancelOrder {
-		t.Fatal(events)
+	if err := u.call(ctx, "/exchange/order/place/spot", object{}, nil); err == nil {
+		t.Fatal("new order after shutdown")
 	}
 }

@@ -45,6 +45,7 @@ func (a *Api) RegisterRoutes(r *gin.Engine) {
 	for _, prefix := range []string{constant.APIPrefix + "/accounts", "/accounts"} {
 		g := MemberRoutes(r, prefix, a.cfg.JWTConfig.Secret)
 		g.POST("/simulation/init", a.initialize)
+		a.registerTestFund(g)
 		g.Use(func(c *gin.Context) {
 			kind := c.DefaultQuery("type", constant.InstrumentTypeSpot)
 			if kind != constant.InstrumentTypeSpot && (kind != constant.AccountTypeContract || c.GetBool(constant.ContextSimulation)) {
