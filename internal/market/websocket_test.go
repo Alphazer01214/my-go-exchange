@@ -7,10 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gin-gonic/gin"
-	"github.com/gorilla/websocket"
+	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/platform/auth"
 	"my-go-exchange/internal/platform/config"
+
+	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 )
 
 func TestStreamAccess(t *testing.T) {
@@ -18,7 +20,7 @@ func TestStreamAccess(t *testing.T) {
 	cfg.JWTConfig.Secret = "websocket-test-only"
 	hub := NewHub()
 	router := gin.New()
-	NewApi(nil, cfg, hub).RegisterRoutes(router)
+	NewApi(cfg, nil, hub).RegisterRoutes(router)
 	server := httptest.NewServer(router)
 	defer server.Close()
 	address := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/v1/market/ws"
@@ -42,7 +44,7 @@ func TestStreamAccess(t *testing.T) {
 		}
 	}
 	token := func(id int64, ttl time.Duration) string {
-		raw, err := auth.GenerateToken(cfg.JWTConfig.Secret, id, auth.RoleUser, ttl)
+		raw, err := auth.GenerateToken(cfg.JWTConfig.Secret, id, constant.RoleUser, ttl)
 		if err != nil {
 			t.Fatal(err)
 		}

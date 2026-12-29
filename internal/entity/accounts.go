@@ -3,11 +3,12 @@ package entity
 import "github.com/shopspring/decimal"
 
 type Account struct {
-	ID       int64  `gorm:"primaryKey" json:"id"`
-	MemberID int64  `json:"member_id"`
-	Type     string `json:"type"`                     // spot, contract
-	Asset    string `gorm:"varchar(32)" json:"asset"` // BTC, USDT
-	IsSimulation bool  `gorm:"default:false" json:"is_simulation"`
+	Deficit      decimal.Decimal `gorm:"type:numeric(38,18)" json:"deficit"`
+	ID           int64           `gorm:"primaryKey" json:"id"`
+	MemberID     int64           `json:"member_id"`
+	Type         string          `json:"type"`                     // spot, contract
+	Asset        string          `gorm:"varchar(32)" json:"asset"` // BTC, USDT
+	IsSimulation bool            `gorm:"default:false" json:"is_simulation"`
 
 	Balance   decimal.Decimal `gorm:"type:numeric(38,18)" json:"balance"`
 	Available decimal.Decimal `gorm:"type:numeric(38,18)" json:"available"`
@@ -20,13 +21,13 @@ type Account struct {
 }
 
 func (Account) TableName() string {
-	return  "accounts.account"
+	return "accounts.account"
 }
 
 // Transaction 账户流水, deposit, withdraw, exchange
 type Transaction struct {
-	ID       int64 `gorm:"primaryKey" json:"id"`
-	MemberID int64 `json:"member_id"`
+	ID        int64 `gorm:"primaryKey" json:"id"`
+	MemberID  int64 `json:"member_id"`
 	AccountID int64 `json:"account_id"`
 	// AssetID  int64 `json:"asset_id"`
 	Asset  string `json:"asset"`
@@ -46,17 +47,17 @@ func (Transaction) TableName() string {
 }
 
 type Withdrawal struct {
-	ID       int64           `gorm:"primaryKey" json:"id"`
-	MemberID int64           `json:"member_id"`
-	AccountID int64 		 `json:"account_id"`
-	Asset    string          `gorm:"varchar(32)" json:"asset"` // BTC, USDT
-	Amount   decimal.Decimal `gorm:"type:numeric(38,18)" json:"amount"`
-	Fee      decimal.Decimal `gorm:"type:numeric(38,18)" json:"fee"`
-	Arrive decimal.Decimal `gorm:"type:numeric(38,18)" json:"arrive"`
-	Address  string          `json:"address"`
-	Txid string 		`json:"txid"`
-	Message string 		`json:"message"`
-	Status   string          `json:"status"` // pending, completed, cancelled, failed
+	ID        int64           `gorm:"primaryKey" json:"id"`
+	MemberID  int64           `json:"member_id"`
+	AccountID int64           `json:"account_id"`
+	Asset     string          `gorm:"varchar(32)" json:"asset"` // BTC, USDT
+	Amount    decimal.Decimal `gorm:"type:numeric(38,18)" json:"amount"`
+	Fee       decimal.Decimal `gorm:"type:numeric(38,18)" json:"fee"`
+	Arrive    decimal.Decimal `gorm:"type:numeric(38,18)" json:"arrive"`
+	Address   string          `json:"address"`
+	Txid      string          `json:"txid"`
+	Message   string          `json:"message"`
+	Status    string          `json:"status"` // pending, completed, cancelled, failed
 }
 
 func (Withdrawal) TableName() string {

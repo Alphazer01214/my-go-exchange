@@ -10,3 +10,7 @@ type RegisterReq struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
 }
+
+type RefreshReq struct {
+	Token string `json:"refresh_token" binding:"required"`
+}

@@ -479,7 +479,8 @@ dialog::backdrop {
 }
 .toast {
   position: fixed;
-  top: 78px;
+  bottom: 22px;
+  pointer-events: none;
   left: 50%;
   transform: translateX(-50%);
   background: #29303a;
@@ -621,5 +622,86 @@ article .clip {
   }
   .book .level {
     min-height: 27px;
+  }
+}
+
+body {
+  margin: 0;
+  background: #090c11;
+}
+.summary .pair select {
+  font-weight: 650;
+  font-size: 17px;
+  padding: 9px 10px;
+  background: #1a2029;
+}
+.badge.internal {
+  color: #f4c87d;
+  background: #e9b65d19;
+}
+.mark-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 28px;
+  padding: 11px 20px;
+  margin-bottom: 9px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.mark-strip strong,
+.mark-strip b {
+  color: #edf0f6;
+  margin-left: 4px;
+}
+.mark-strip span:last-child {
+  margin-left: auto;
+}
+.contract-ticket form {
+  gap: 10px;
+}
+.contract-ticket label.row input {
+  padding: 6px 10px;
+  width: 74px;
+  margin: 0;
+}
+.switch .selected {
+  background: #3a4454;
+  color: white;
+  font-weight: 600;
+}
+.records {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+.order-list {
+  flex: 1;
+}
+.positions .tabs {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 48px;
+  padding: 10px 16px;
+}
+.asset-tabs {
+  margin-bottom: 14px;
+  padding: 0;
+}
+@media (max-width: 740px) {
+  .summary .pair {
+    grid-column: span 2;
+  }
+  .summary .pair select {
+    width: 100%;
+  }
+  .mark-strip {
+    padding: 10px;
+    font-size: 12px;
+    gap: 8px;
+  }
+  .mark-strip span:last-child {
+    margin: 0;
   }
 }

@@ -45,7 +45,7 @@ func NewQuoteEngine(inst *entity.Instrument, bus executionPublisher) *QuoteEngin
 	return &QuoteEngine{
 		inst:        inst,
 		bus:         bus,
-		cmds:        make(chan quoteCommand, 256),
+		cmds:        make(chan quoteCommand, constant.QuoteQueueSize),
 		done:        make(chan struct{}),
 		pending:     make(map[string]*pendingOrder),
 		finished:    make(map[string]struct{}),
@@ -183,14 +183,14 @@ func (qe *QuoteEngine) emit(ctx context.Context, p *pendingOrder, kind string, p
 		OrderSeq:  p.seq + 1,
 		Price:     price,
 		Amount:    qty,
-		Turnover:  price.Mul(qty).Round(18),
+		Turnover:  price.Mul(qty).Round(constant.DecimalScale),
 		Timestamp: time.Now().UnixMilli(),
 	}
 	if qe.quote != nil {
 		ev.QuoteSeq = qe.quote.Seq
 	}
 	for {
-		attempt, stop := context.WithTimeout(ctx, 5*time.Second)
+		attempt, stop := context.WithTimeout(ctx, constant.PublishTimeout)
 		err := qe.bus.Publish(attempt, constant.TopicSimulationExecution, p.OrderID, &ev)
 		stop()
 		if err == nil {
@@ -201,7 +201,7 @@ func (qe *QuoteEngine) emit(ctx context.Context, p *pendingOrder, kind string, p
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("publish execution: %w", ctx.Err())
-		case <-time.After(time.Second):
+		case <-time.After(constant.KafkaRetryDelay):
 		}
 	}
 }

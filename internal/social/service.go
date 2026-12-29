@@ -2,9 +2,11 @@ package social
 
 import (
 	"errors"
-	"my-go-exchange/internal/entity"
 	"strings"
 	"unicode/utf8"
+
+	"my-go-exchange/internal/constant"
+	"my-go-exchange/internal/entity"
 
 	"gorm.io/gorm"
 )
@@ -37,7 +39,7 @@ func (s *Service) write(id int64, fn func(*gorm.DB) error) error {
 }
 
 func list[T any](db *gorm.DB, page, size int) ([]T, error) {
-	if page < 1 || page > 1000000 || size < 1 || size > 100 {
+	if page < 1 || page > constant.MaxPage || size < 1 || size > constant.MaxPageSize {
 		return nil, errInvalid
 	}
 	var rows []T

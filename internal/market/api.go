@@ -1,109 +1,127 @@
 package market
 
 import (
-	"encoding/json"
-	"my-go-exchange/internal/constant"
-	"my-go-exchange/internal/entity"
-	"my-go-exchange/internal/platform/config"
-	"my-go-exchange/internal/platform/httpx"
+	"errors"
+	"net/http"
 	"regexp"
 	"strconv"
 
+	"my-go-exchange/internal/constant"
+	"my-go-exchange/internal/platform/config"
+	"my-go-exchange/internal/platform/httpx"
+
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 type Api struct {
-	service *Service
 	cfg     *config.Config
+	service *Service
 	hub     *Hub
 }
 
-func NewApi(service *Service, cfg *config.Config, hub *Hub) *Api {
-	return &Api{service: service, cfg: cfg, hub: hub}
+func NewApi(cfg *config.Config, service *Service, hub *Hub) *Api {
+	return &Api{cfg: cfg, service: service, hub: hub}
 }
 
-var marketSymbol = regexp.MustCompile("^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)?$")
+var marketSymbol = regexp.MustCompile(constant.MarketSymbolPattern)
 
 func (a *Api) RegisterRoutes(r *gin.Engine) {
-	public := r.Group("/api/v1/market")
+	public := r.Group(constant.APIPrefix + "/market")
 	public.GET("/ws", a.websocket)
-	public.GET("/instruments", a.instruments)
+	public.GET("/instruments", a.listInstruments)
 	public.Use(func(c *gin.Context) {
 		symbol := c.Query("symbol")
-		if len(symbol) > 64 || !marketSymbol.MatchString(symbol) {
-			httpx.Fail(c, 400, "invalid symbol")
+		if len(symbol) > constant.MaxSymbolLength || !marketSymbol.MatchString(symbol) || (!a.cfg.Internal(symbol) && !a.cfg.SupportsSpot(symbol, true)) {
+			httpx.Fail(c, constant.CodeBadRequest, "invalid symbol")
 			c.Abort()
 		}
 	})
-	public.GET("/ticker", a.ticker)
-	public.GET("/plate", a.plate)
-	public.GET("/trades", func(c *gin.Context) { a.history(c, "trade_"+c.Query("symbol"), "timestamp") })
-	public.GET("/kline", func(c *gin.Context) { a.history(c, "kline_"+c.Query("symbol")+"_1m", "open_at") })
+	public.GET("/mark", a.getMark)
+	public.GET("/ticker", a.getTicker)
+	public.GET("/plate", a.getPlate)
+
+	public.GET("/trades", a.listTrades)
+	public.GET("/kline", a.listKLines)
 }
 
-func (a *Api) instruments(c *gin.Context) {
-	if c.DefaultQuery("type", "spot") != constant.InstrumentTypeSpot {
-		httpx.Fail(c, 400, "simulation supports spot only")
+func (a *Api) listInstruments(c *gin.Context) {
+	kind := c.DefaultQuery("type", constant.InstrumentTypeSpot)
+	if kind != constant.InstrumentTypeSpot && kind != constant.InstrumentTypePerpetual {
+		httpx.Fail(c, constant.CodeBadRequest, "unknown instrument type")
 		return
 	}
-	q := a.service.db.WithContext(c.Request.Context()).Where("type=? AND enable AND enable_exchange AND symbol IN ?", constant.InstrumentTypeSpot, a.cfg.Binance.Symbols)
-	if symbol := c.Query("symbol"); symbol != "" {
-		q = q.Where("symbol=?", symbol)
-	}
-	var items []entity.Instrument
-	if err := q.Order("symbol").Find(&items).Error; err != nil {
-		httpx.Fail(c, 500, "instrument query failed")
-		return
-	}
-	c.JSON(200, items)
-}
-
-func (a *Api) history(c *gin.Context, collection, field string) {
-	limit, err := strconv.Atoi(c.DefaultQuery("limit", "100"))
-	if err != nil || limit < 1 || limit > 500 || (field == "open_at" && c.DefaultQuery("period", "1m") != "1m") {
-		httpx.Fail(c, 400, "invalid limit or period")
-		return
-	}
-	ctx := c.Request.Context()
-	cursor, err := a.service.mongo.Collection(collection).Find(ctx, bson.M{}, options.Find().SetSort(bson.D{{Key: field, Value: -1}, {Key: "_id", Value: -1}}).SetLimit(int64(limit)).SetProjection(bson.M{"_id": 0}))
+	items, err := a.service.ListInstruments(c.Request.Context(), kind, c.Query("symbol"))
 	if err != nil {
-		httpx.Fail(c, 503, "market history unavailable")
+		httpx.Fail(c, constant.CodeServerError, "instrument query failed")
 		return
 	}
-	defer cursor.Close(ctx)
-	docs := []bson.M{}
-	if err := cursor.All(ctx, &docs); err != nil {
-		httpx.Fail(c, 503, "market history unavailable")
-		return
-	}
-	c.JSON(200, docs)
+	c.JSON(http.StatusOK, items)
 }
 
-func (a *Api) ticker(c *gin.Context) {
-	raw, err := a.service.redis.HGet(c.Request.Context(), "ticker", c.Query("symbol")).Bytes()
-	if err == redis.Nil {
-		httpx.Fail(c, 404, "ticker not available")
+func (a *Api) getMark(c *gin.Context) {
+	symbol := c.Query("symbol")
+	if !a.cfg.Perpetual(symbol) {
+		httpx.Fail(c, constant.CodeBadRequest, "expected perpetual symbol")
+		return
+	}
+	mark, err := a.service.GetMark(c.Request.Context(), symbol)
+	if err != nil {
+		httpx.Fail(c, constant.CodeUnavailable, "mark not available")
+		return
+	}
+	c.JSON(http.StatusOK, mark)
+}
+
+func (a *Api) getTicker(c *gin.Context) {
+	raw, err := a.service.GetTicker(c.Request.Context(), c.Query("symbol"))
+	if errors.Is(err, ErrSnapshotUnavailable) {
+		httpx.Fail(c, constant.CodeNotFound, "ticker not available")
 		return
 	}
 	if err != nil {
-		httpx.Fail(c, 503, "market cache unavailable")
+		httpx.Fail(c, constant.CodeUnavailable, "market cache unavailable")
 		return
 	}
-	c.Data(200, "application/json", raw)
+	c.Data(http.StatusOK, "application/json", raw)
 }
 
-func (a *Api) plate(c *gin.Context) {
-	data, err := a.service.redis.HMGet(c.Request.Context(), "market:plate"+c.Query("symbol"), "bid", "ask").Result()
+func (a *Api) getPlate(c *gin.Context) {
+	plate, err := a.service.GetPlate(c.Request.Context(), c.Query("symbol"))
+	if errors.Is(err, ErrSnapshotUnavailable) {
+		httpx.Fail(c, constant.CodeNotFound, "plate not available")
+		return
+	}
 	if err != nil {
-		httpx.Fail(c, 503, "market cache unavailable")
+		httpx.Fail(c, constant.CodeUnavailable, "market cache unavailable")
 		return
 	}
-	if data[0] == nil || data[1] == nil {
-		httpx.Fail(c, 404, "plate not available")
+	c.JSON(http.StatusOK, plate)
+}
+
+func (a *Api) listTrades(c *gin.Context) {
+	limit, err := strconv.Atoi(c.DefaultQuery("limit", constant.DefaultHistoryLimit))
+	if err != nil || limit < 1 || limit > constant.MaxHistoryLimit {
+		httpx.Fail(c, constant.CodeBadRequest, "invalid limit or period")
 		return
 	}
-	c.JSON(200, gin.H{"bid": json.RawMessage(data[0].(string)), "ask": json.RawMessage(data[1].(string))})
+	trades, err := a.service.ListTrades(c.Request.Context(), c.Query("symbol"), limit)
+	if err != nil {
+		httpx.Fail(c, constant.CodeUnavailable, "market history unavailable")
+		return
+	}
+	c.JSON(http.StatusOK, trades)
+}
+
+func (a *Api) listKLines(c *gin.Context) {
+	limit, err := strconv.Atoi(c.DefaultQuery("limit", constant.DefaultHistoryLimit))
+	if err != nil || limit < 1 || limit > constant.MaxHistoryLimit || c.DefaultQuery("period", constant.KlinePeriod1m) != constant.KlinePeriod1m {
+		httpx.Fail(c, constant.CodeBadRequest, "invalid limit or period")
+		return
+	}
+	bars, err := a.service.ListKLines(c.Request.Context(), c.Query("symbol"), limit)
+	if err != nil {
+		httpx.Fail(c, constant.CodeUnavailable, "market history unavailable")
+		return
+	}
+	c.JSON(http.StatusOK, bars)
 }

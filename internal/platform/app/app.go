@@ -2,19 +2,19 @@ package app
 
 import (
 	"context"
+	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/platform/config"
 	"my-go-exchange/internal/platform/httpx"
 	// "my-go-exchange/internal/platform/registry"
 	"net/http"
 	"os"
 	"os/signal"
-	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
 // Run HTTP server for a service
-func Run(cfg *config.Config, r *gin.Engine) error{
+func Run(cfg *config.Config, r *gin.Engine) error {
 	// instance := registry.NewInstance(cfg.Name, cfg.Host, cfg.Port)
 	server := &http.Server{
 		Addr:    cfg.Host + ":" + cfg.Port,
@@ -35,14 +35,14 @@ func Run(cfg *config.Config, r *gin.Engine) error{
 		return err
 	case <-q:
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), constant.ShutdownTimeout)
 	defer cancel()
 	return server.Shutdown(ctx)
 }
 
 // NewRouter create a router for a service, env == "dev" or "release"
 func NewRouter(env string) *gin.Engine {
-	if env != "dev" {
+	if env != constant.ModeDev {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()

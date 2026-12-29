@@ -314,7 +314,10 @@ alter table accounts.transaction
     add column if not exists status varchar(16) not null default 'completed';
 alter table exchange."order"
     add column if not exists is_simulation boolean not null default false,
-    add column if not exists simulation_fee_rate numeric(38,18) not null default 0;
+    add column if not exists simulation_fee_rate numeric(38,18) not null default 0,
+    add column if not exists fee_rate numeric(38,18),
+    add column if not exists cancel_remain_amount numeric(38,18);
+-- Do not backfill legacy fee rates: those orders did not reserve fees.
 create unique index if not exists ui_simulation_grant on accounts.transaction(member_id)
     where tx_type = 'simulation_init';
 create unique index if not exists ui_simulation_client on exchange."order"(member_id,client_id)
@@ -325,3 +328,31 @@ create table if not exists exchange.order_outbox (
     topic varchar(32) not null,
     unique(order_id,topic)
 );
+
+-- Development market definitions. Enabling internal routing is a separate opt-in.
+insert into exchange.asset (name,symbol,step,enabled)
+values ('Ethereum','ETH',0.0001,true),('Solana','SOL',0.001,true)
+on conflict (symbol) do nothing;
+
+insert into exchange.instrument
+(symbol,type,base_asset,quote_asset,settle_asset,base_step,quote_step,price_tick,amount_step,
+ min_volume,max_volume,buy_fee_rate,sell_fee_rate,enable,enable_exchange,
+ enable_market_buy,enable_market_sell,created_at,updated_at)
+select pair,'spot',asset,'USDT','USDT',lot,0.01,0.01,lot,lot,maximum,0.001,0.001,
+       true,true,false,false,(extract(epoch from now())*1000)::bigint,(extract(epoch from now())*1000)::bigint
+from (values ('ETH/USDT','ETH',0.0001,100),('SOL/USDT','SOL',0.001,1000)) as rules(pair,asset,lot,maximum)
+on conflict (symbol) do nothing;
+
+-- USDT linear perpetual risk state. Epochs are UTC milliseconds.
+alter table exchange.instrument
+    add column if not exists mark_price numeric(38,18) not null default 0,
+    add column if not exists mark_at bigint not null default 0,
+    add column if not exists last_funding_at bigint not null default 0;
+alter table exchange.position add column if not exists liquidating boolean not null default false;
+alter table accounts.account add column if not exists deficit numeric(38,18) not null default 0 check(deficit >= 0);
+create unique index if not exists ui_internal_client on exchange."order"(member_id,client_id)
+    where not is_simulation and instrument_type in ('spot','perpetual') and client_id > 0;
+create index if not exists idx_active_contract on exchange."order"(account_id, symbol, position_side)
+    where instrument_type='perpetual' and status in ('new','partial');
+create unique index if not exists ui_funding_period on accounts.transaction(account_id,message)
+    where tx_type='funding';

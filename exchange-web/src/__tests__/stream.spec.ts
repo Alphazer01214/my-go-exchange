@@ -30,12 +30,17 @@ afterEach(() => {
 it('按成交编号去重，覆盖同一分钟的累计成交量并忽略过期 K 线', () => {
   const data = { bars: [] as Bar[], prints: [] }
   for (const n of [1, 1, 2])
-    applyEvent(data, 'trade:BTC/USDT', {
-      trade_id: String(n),
-      created_at: n,
-      price: '100',
-      amount: '0.1',
-    })
+    applyEvent(
+      data,
+      'trade:BTC/USDT',
+      {
+        trade_id: String(n),
+        created_at: n,
+        price: '100',
+        amount: '0.1',
+      },
+      'BTC/USDT',
+    )
   expect(data.prints).toEqual([
     { trade_id: '2', timestamp: 2, price: 100, amount: 0.1 },
     { trade_id: '1', timestamp: 1, price: 100, amount: 0.1 },
@@ -46,14 +51,19 @@ it('按成交编号去重，覆盖同一分钟的累计成交量并忽略过期 
     [120000, 5],
     [60000, 7],
   ])
-    applyEvent(data, 'kline:BTC/USDT:1m', {
-      open_at: time,
-      volume: String(volume),
-      open: '1',
-      close: '2',
-      high: '3',
-      low: '1',
-    })
+    applyEvent(
+      data,
+      'kline:BTC/USDT:1m',
+      {
+        open_at: time,
+        volume: String(volume),
+        open: '1',
+        close: '2',
+        high: '3',
+        low: '1',
+      },
+      'BTC/USDT',
+    )
   expect(data.bars.map((b) => b.volume)).toEqual([3, 5])
 })
 it('仅在确认订单订阅后停止轮询，断线时恢复并自动重订阅', async () => {
@@ -87,7 +97,12 @@ it('仅在确认订单订阅后停止轮询，断线时恢复并自动重订阅'
   sync.mockClear()
   await vi.advanceTimersByTimeAsync(5000)
   expect(sync).not.toHaveBeenCalled()
-  const order = { member_id: 7, is_simulation: true, order_id: 'o1', status: 'partial' }
+  const order = {
+    member_id: 7,
+    is_simulation: true,
+    order_id: 'o1',
+    status: 'partial',
+  }
   ws.frame({ topic: 'order:8', data: order })
   ws.frame({ topic: 'order:7', data: { ...order, member_id: 8 } })
   expect(apply).not.toHaveBeenCalled()

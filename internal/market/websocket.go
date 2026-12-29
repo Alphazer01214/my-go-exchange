@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/platform/auth"
 	"my-go-exchange/internal/platform/httpx"
 
@@ -16,15 +17,9 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const (
-	maxTopics = 32
-	pongWait  = 45 * time.Second
-	writeWait = 5 * time.Second
-)
-
 // The reverse proxy must preserve Host. Native clients may omit Origin.
 var upgrader = websocket.Upgrader{
-	ReadBufferSize: 4096, WriteBufferSize: 4096,
+	ReadBufferSize: constant.WSBufferSize, WriteBufferSize: constant.WSBufferSize,
 	CheckOrigin: func(r *http.Request) bool {
 		if len(r.Header.Values("Origin")) == 0 {
 			return true
@@ -32,12 +27,6 @@ var upgrader = websocket.Upgrader{
 		origin, err := url.Parse(r.Header.Get("Origin"))
 		return err == nil && (origin.Scheme == "http" || origin.Scheme == "https") && strings.EqualFold(origin.Host, r.Host)
 	},
-}
-
-type websocketReq struct {
-	Op    string   `json:"op"`
-	Args  []string `json:"args,omitempty"`
-	Token string   `json:"token,omitempty"`
 }
 
 type Client struct {
@@ -69,41 +58,41 @@ func (c *Client) reply(op string, args []string) {
 	c.enqueue(b)
 }
 func (c *Client) read(h *Hub, secret string) {
-	c.conn.SetReadLimit(8192)
-	c.conn.SetReadDeadline(time.Now().Add(pongWait))
-	c.conn.SetPongHandler(func(string) error { return c.conn.SetReadDeadline(time.Now().Add(pongWait)) })
+	c.conn.SetReadLimit(constant.WSReadLimit)
+	c.conn.SetReadDeadline(time.Now().Add(constant.WSPongWait))
+	c.conn.SetPongHandler(func(string) error { return c.conn.SetReadDeadline(time.Now().Add(constant.WSPongWait)) })
 	for {
 		var req websocketReq
 		if err := c.conn.ReadJSON(&req); err != nil {
 			return
 		}
 		switch req.Op {
-		case "auth":
+		case constant.WSAuth:
 			claim, err := auth.ParseToken(req.Token, secret)
-			if err != nil || claim.Role != auth.RoleUser || c.memberID != 0 {
-				c.reply("unauthorized", nil)
+			if err != nil || claim.Role != constant.RoleUser || c.memberID != 0 {
+				c.reply(constant.WSUnauthorized, nil)
 				continue
 			}
 			c.bind(claim)
-			c.reply("authenticated", nil)
-		case "sub", "subscribe":
+			c.reply(constant.WSAuthenticated, nil)
+		case constant.WSSub, constant.WSSubscribe:
 			if h.Subscribe(c, req.Args) {
-				c.reply("subscribed", req.Args)
+				c.reply(constant.WSSubscribed, req.Args)
 			} else {
-				c.reply("denied", req.Args)
+				c.reply(constant.WSDenied, req.Args)
 			}
-		case "unsub", "unsubscribe":
+		case constant.WSUnsub, constant.WSUnsubscribe:
 			h.Unsubscribe(c, req.Args)
-			c.reply("unsubscribed", req.Args)
-		case "ping":
-			c.reply("pong", nil)
+			c.reply(constant.WSUnsubscribed, req.Args)
+		case constant.WSPing:
+			c.reply(constant.WSPong, nil)
 		default:
-			c.reply("unsupported", nil)
+			c.reply(constant.WSUnsupported, nil)
 		}
 	}
 }
 func (c *Client) write() {
-	ticker := time.NewTicker(20 * time.Second)
+	ticker := time.NewTicker(constant.WSPingInterval)
 	defer ticker.Stop()
 	defer c.conn.Close()
 	for {
@@ -111,12 +100,12 @@ func (c *Client) write() {
 		case <-c.done:
 			return
 		case msg := <-c.send:
-			c.conn.SetWriteDeadline(time.Now().Add(writeWait))
+			c.conn.SetWriteDeadline(time.Now().Add(constant.WSWriteWait))
 			if c.conn.WriteMessage(websocket.TextMessage, msg) != nil {
 				return
 			}
 		case <-ticker.C:
-			if c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeWait)) != nil {
+			if c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(constant.WSWriteWait)) != nil {
 				return
 			}
 		}
@@ -136,24 +125,24 @@ func allowedTopic(topic string, memberID int64) bool {
 		return false
 	}
 	switch kind {
-	case "order":
+	case constant.WSOrder:
 		return memberID > 0 && symbol == strconv.FormatInt(memberID, 10)
-	case "kline":
+	case constant.WSKline:
 		var valid bool
-		symbol, valid = strings.CutSuffix(symbol, ":1m")
+		symbol, valid = strings.CutSuffix(symbol, constant.WSKlineSuffix)
 		if !valid {
 			return false
 		}
-	case "ticker", "plate", "trade":
+	case constant.WSTicker, constant.WSPlate, constant.WSTrade, constant.WSMark:
 	default:
 		return false
 	}
-	return len(symbol) <= 64 && marketSymbol.MatchString(symbol)
+	return len(symbol) <= constant.MaxSymbolLength && marketSymbol.MatchString(symbol)
 }
 
 // Reject the entire batch if any topic is invalid or forbidden.
 func (h *Hub) Subscribe(c *Client, topics []string) bool {
-	if len(topics) == 0 || len(topics) > maxTopics {
+	if len(topics) == 0 || len(topics) > constant.WSMaxTopics {
 		return false
 	}
 	added := make(map[string]struct{})
@@ -165,7 +154,7 @@ func (h *Hub) Subscribe(c *Client, topics []string) bool {
 			added[topic] = struct{}{}
 		}
 	}
-	if len(c.topics)+len(added) > maxTopics {
+	if len(c.topics)+len(added) > constant.WSMaxTopics {
 		return false
 	}
 	h.mu.Lock()
@@ -207,14 +196,14 @@ func (h *Hub) Broadcast(topic string, data any) {
 
 func (a *Api) websocket(ctx *gin.Context) {
 	secret := a.cfg.JWTConfig.Secret
-	c := &Client{send: make(chan []byte, 256), done: make(chan struct{}), topics: make(map[string]struct{})}
+	c := &Client{send: make(chan []byte, constant.WSSendQueueSize), done: make(chan struct{}), topics: make(map[string]struct{})}
 	// Preserve Bearer authentication for existing non-browser clients.
 	var claim *auth.Claim
 	var err error
-	if ctx.GetHeader("Authorization") != "" {
+	if ctx.GetHeader(constant.AuthorizationHeader) != "" {
 		claim, err = auth.ParseToken(httpx.GetToken(ctx), secret)
-		if err != nil || claim.Role != auth.RoleUser {
-			httpx.Fail(ctx, 401, "invalid credentials")
+		if err != nil || claim.Role != constant.RoleUser {
+			httpx.Fail(ctx, constant.CodeUnauthorized, "invalid credentials")
 			return
 		}
 	}

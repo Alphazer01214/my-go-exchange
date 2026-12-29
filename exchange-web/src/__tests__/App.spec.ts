@@ -5,6 +5,7 @@ import { session, api, readPublic } from '../api'
 
 const rules = {
   symbol: 'BTC/USDT',
+  is_sim: true,
   price_tick: '0.01',
   amount_step: '0.0001',
   min_volume: '0.0001',
@@ -14,7 +15,7 @@ const rules = {
 }
 describe('模拟限价单', () => {
   it('始终使用模拟标志并保留用户输入精度', () => {
-    const req = payload('buy', '99999.99', '100.000000000000000001')
+    const req = payload(rules, 'buy', '99999.99', '100.000000000000000001')
     expect(req).toMatchObject({
       is_sim: true,
       order_side: 'buy',
@@ -86,7 +87,10 @@ describe('请求与认证', () => {
     }
     const fetcher = vi.fn(async (path: string, init: RequestInit) => {
       if (path.endsWith('/refresh'))
-        return Response.json({ code: 0, data: { token: 'new', refresh_token: 'b' } })
+        return Response.json({
+          code: 0,
+          data: { token: 'new', refresh_token: 'b' },
+        })
       if (new Headers(init.headers).get('Authorization') === 'Bearer old')
         return Response.json({ code: 401 }, { status: 401 })
       return Response.json({ code: 0, data: 12 })
@@ -96,4 +100,33 @@ describe('请求与认证', () => {
     expect(fetcher.mock.calls.filter(([path]) => path.endsWith('/refresh'))).toHaveLength(1)
     expect(session.value.refresh_token).toBe('b')
   })
+})
+
+it('站内现货使用选中的品种和按步长截取后的金额', () => {
+  const market = {
+    ...rules,
+    symbol: 'ETH/USDT',
+    is_sim: false,
+    buy_fee_rate: '0.001',
+  }
+  expect(payload(market, 'buy', '3000', '3000.09')).toMatchObject({
+    symbol: 'ETH/USDT',
+    is_sim: false,
+  })
+  expect(estimate(market, 'buy', '3000', '3000.09', '3003')).toMatchObject({
+    qty: '1',
+    fee: '3',
+    error: '',
+  })
+})
+it('不把另一品种的成交写入当前市场', async () => {
+  const { applyEvent } = await import('../market')
+  const data = { bars: [], prints: [] }
+  applyEvent(
+    data,
+    'trade:SOL/USDT',
+    { trade_id: 't1', price: 150, amount: 1, timestamp: 1 },
+    'ETH/USDT',
+  )
+  expect(data.prints).toHaveLength(0)
 })

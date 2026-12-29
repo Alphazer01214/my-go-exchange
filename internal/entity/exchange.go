@@ -47,11 +47,14 @@ type Asset struct {
 }
 
 type Instrument struct {
-	Symbol      string `gorm:"varchar(128);primaryKey" json:"symbol"` // BTC/USDT  BTCUSDT
-	Type        string `gorm:"varchar(32)" json:"type"`               // spot/perpetual
-	BaseAsset   string `gorm:"varchar(32)" json:"base_asset"`         // BTC
-	QuoteAsset  string `gorm:"varchar(32)" json:"quote_asset"`        // USDT
-	SettleAsset string `gorm:"varchar(32)" json:"settle_asset"`
+	MarkPrice     decimal.Decimal `gorm:"type:numeric(38,18)" json:"mark_price"`
+	MarkAt        int64           `json:"mark_at"`
+	LastFundingAt int64           `json:"last_funding_at"`
+	Symbol        string          `gorm:"varchar(128);primaryKey" json:"symbol"` // BTC/USDT  BTCUSDT
+	Type          string          `gorm:"varchar(32)" json:"type"`               // spot/perpetual
+	BaseAsset     string          `gorm:"varchar(32)" json:"base_asset"`         // BTC
+	QuoteAsset    string          `gorm:"varchar(32)" json:"quote_asset"`        // USDT
+	SettleAsset   string          `gorm:"varchar(32)" json:"settle_asset"`
 
 	BaseStep  decimal.Decimal `gorm:"numeric(38,18)" json:"base_step"`
 	QuoteStep decimal.Decimal `gorm:"numeric(38,18)" json:"quote_step"`
@@ -84,12 +87,15 @@ type Instrument struct {
 
 // Order 委托单，现货合约共用
 type Order struct {
-	SimulationFeeRate decimal.Decimal `gorm:"type:numeric(38,18);default:0" json:"-"`
-	ID        int64  `gorm:"primaryKey" json:"id"`
-	OrderID   string `gorm:"varchar(64);uniqueIndex" json:"order_id"` // uuid
-	MemberID  int64  `gorm:"not null" json:"member_id"`
-	AccountID int64  `gorm:"not null" json:"account_id"`
-	ClientID  int64  `gorm:"not null" json:"client_id"`
+	// Nil FeeRate identifies pre-migration orders with unknown reserves.
+	FeeRate            *decimal.Decimal `gorm:"type:numeric(38,18)" json:"-"`
+	CancelRemainAmount *decimal.Decimal `gorm:"type:numeric(38,18)" json:"-"`
+	SimulationFeeRate  decimal.Decimal  `gorm:"type:numeric(38,18);default:0" json:"-"`
+	ID                 int64            `gorm:"primaryKey" json:"id"`
+	OrderID            string           `gorm:"varchar(64);uniqueIndex" json:"order_id"` // uuid
+	MemberID           int64            `gorm:"not null" json:"member_id"`
+	AccountID          int64            `gorm:"not null" json:"account_id"`
+	ClientID           int64            `gorm:"not null" json:"client_id"`
 
 	Symbol             string `json:"symbol"`
 	InstrumentType     string `json:"instrument_type"`      // spot/perpetual
@@ -119,7 +125,10 @@ type Order struct {
 	ExpiredAt   int64 `json:"expired_at"`
 }
 
+func (Position) TableName() string { return "exchange.position" }
+
 type Position struct {
+	Liquidating  bool   `json:"liquidating"`
 	ID           int64  `gorm:"primaryKey" json:"id"`
 	PositionID   string `gorm:"varchar(64);uniqueIndex" json:"position_id"` // uuid
 	AccountID    int64  `gorm:"not null;uniqueIndex:ui_position_account_symbol_side" json:"account_id"`
@@ -136,13 +145,23 @@ type Position struct {
 	UnrealizedPnl    decimal.Decimal `gorm:"numeric(38,18)" json:"unrealized_pnl"`
 	RealizedPnl      decimal.Decimal `gorm:"numeric(38,18)" json:"realized_pnl"`
 
-	IsSimulation bool `gorm:"default:false" json:"is_simulation"`
+	IsSimulation bool `gorm:"-" json:"is_simulation"`
 
 	CreatedAt int64 `json:"created_at"`
 	UpdatedAt int64 `json:"updated_at"`
 }
 
-// TradeEvent 交易事件 topic: exchange-trade
+// CancelOrderEvent reports the final unmatched quantity after removal from the book.
+type CancelOrderEvent struct {
+	OrderID      string          `json:"order_id"`
+	MemberID     int64           `json:"member_id"`
+	Symbol       string          `json:"symbol"`
+	RemainAmount decimal.Decimal `json:"remain_amount"`
+	CancelledAt  int64           `json:"cancelled_at"`
+	Reason       string          `json:"reason"`
+}
+
+// TradeEvent is one execution in a trade topic batch.
 type TradeEvent struct {
 	ID           int64  `gorm:"primaryKey" json:"id"`
 	Seq          int64  `json:"seq"`
@@ -181,9 +200,9 @@ func (TradeDetail) TableName() string { return "exchange.trade_detail" }
 
 // SimulationEvent 模拟交易事件
 type SimulationEvent struct {
-	EventType string `json:"event_type"`
-	OrderSeq int64 `json:"order_seq"`
-	QuoteSeq int64 `json:"quote_seq"`
+	EventType string          `json:"event_type"`
+	OrderSeq  int64           `json:"order_seq"`
+	QuoteSeq  int64           `json:"quote_seq"`
 	TradeID   string          `gorm:"varchar(64);primaryKey" json:"trade_id"`
 	OrderID   string          `gorm:"varchar(64);primaryKey" json:"order_id"`
 	Symbol    string          `gorm:"varchar(64)" json:"symbol"`
@@ -193,3 +212,11 @@ type SimulationEvent struct {
 	Fee       decimal.Decimal `gorm:"numeric(38,18)" json:"fee"`
 	Timestamp int64           `json:"timestamp"`
 }
+
+type OrderCommand struct {
+	ID      int64
+	OrderID string
+	Topic   string
+}
+
+func (OrderCommand) TableName() string { return "exchange.order_outbox" }

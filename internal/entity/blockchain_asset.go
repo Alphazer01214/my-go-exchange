@@ -27,12 +27,6 @@ type BlockchainAccount struct {
 
 // Records
 
-const (
-	BlockchainTransactionExchange string = "exchange"
-	BlockchainTransactionDeposit  string = "deposit"
-	BlockchainTransactionWithdraw string = "withdraw"
-)
-
 // BlockchainTransaction 账户流水
 type BlockchainTransaction struct {
 	ID       int64 `gorm:"primaryKey" json:"id"`

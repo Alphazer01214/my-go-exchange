@@ -43,7 +43,7 @@ func (s *Service) handleSimulation(ctx context.Context, key, value interface{}) 
 
 func (s *Service) processSimulation(ctx context.Context, ev *entity.SimulationEvent) (*entity.Order, error) {
 	if ev == nil || ev.OrderID == "" || ev.TradeID == "" || ev.OrderSeq <= 0 || ev.Timestamp <= 0 ||
-		!ev.Amount.IsPositive() || !ev.Amount.Equal(ev.Amount.Truncate(18)) ||
+		!ev.Amount.IsPositive() || !ev.Amount.Equal(ev.Amount.Truncate(constant.DecimalScale)) ||
 		(ev.EventType != constant.TopicSimulationEventFill && ev.EventType != constant.TopicSimulationEventCancel) {
 		return nil, constant.ErrSettlementInconsistent
 	}
@@ -107,9 +107,9 @@ func simulationReserve(o *entity.Order) decimal.Decimal {
 	}
 	budget := o.QuoteAmount.Sub(o.Turnover)
 	if o.OrderType == constant.OrderTypeLimit && o.Status == constant.OrderStatusPartial {
-		budget = decimal.Min(budget, o.Price.Mul(o.RemainAmount).Round(18))
+		budget = decimal.Min(budget, o.Price.Mul(o.RemainAmount).Round(constant.DecimalScale))
 	}
-	fees := o.Turnover.Add(budget).Mul(o.SimulationFeeRate).Round(18).Sub(o.Fee)
+	fees := o.Turnover.Add(budget).Mul(o.SimulationFeeRate).Round(constant.DecimalScale).Sub(o.Fee)
 	return budget.Add(fees)
 }
 
@@ -126,8 +126,8 @@ func settleSimulation(tx *gorm.DB, o *entity.Order, inst *entity.Instrument, ev 
 			return constant.ErrSettlementInconsistent
 		}
 	} else {
-		if !ev.Price.IsPositive() || !ev.Price.Equal(ev.Price.Truncate(18)) || !ev.Turnover.IsPositive() ||
-			!ev.Price.Mul(ev.Amount).Round(18).Equal(ev.Turnover) ||
+		if !ev.Price.IsPositive() || !ev.Price.Equal(ev.Price.Truncate(constant.DecimalScale)) || !ev.Turnover.IsPositive() ||
+			!ev.Price.Mul(ev.Amount).Round(constant.DecimalScale).Equal(ev.Turnover) ||
 			(o.OrderType == constant.OrderTypeLimit && ((buy && ev.Price.GreaterThan(o.Price)) || (!buy && ev.Price.LessThan(o.Price)))) ||
 			(inst.AmountStep.IsPositive() && !ev.Amount.Mod(inst.AmountStep).IsZero()) ||
 			(buy && o.Turnover.Add(ev.Turnover).GreaterThan(o.QuoteAmount)) {
@@ -170,7 +170,7 @@ func settleSimulation(tx *gorm.DB, o *entity.Order, inst *entity.Instrument, ev 
 
 	o.RemainAmount = o.RemainAmount.Sub(ev.Amount)
 	o.Turnover = o.Turnover.Add(ev.Turnover)
-	fee := o.Turnover.Mul(o.SimulationFeeRate).Round(18).Sub(o.Fee)
+	fee := o.Turnover.Mul(o.SimulationFeeRate).Round(constant.DecimalScale).Sub(o.Fee)
 	o.Fee = o.Fee.Add(fee)
 	o.Status = constant.OrderStatusPartial
 	if o.RemainAmount.IsZero() {
@@ -215,7 +215,7 @@ func settleSimulation(tx *gorm.DB, o *entity.Order, inst *entity.Instrument, ev 
 		delta decimal.Decimal
 	}{{paid, debit.Neg()}, {received, credit}} {
 		line := entity.Transaction{MemberID: o.MemberID, AccountID: entry.acc.ID, Asset: entry.acc.Asset, TxType: constant.TxTypeExchange,
-			Amount: entry.delta, Balance: entry.acc.Balance, Status: "completed", Message: ev.TradeID, CreatedAt: ev.Timestamp}
+			Amount: entry.delta, Balance: entry.acc.Balance, Status: constant.TxStatusCompleted, Message: ev.TradeID, CreatedAt: ev.Timestamp}
 		if line.Asset == inst.QuoteAsset {
 			line.Fee = fee
 		}

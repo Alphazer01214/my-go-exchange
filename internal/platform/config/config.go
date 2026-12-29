@@ -2,7 +2,10 @@ package config
 
 import (
 	"os"
+	"slices"
 	"strconv"
+
+	"my-go-exchange/internal/constant"
 
 	"github.com/joho/godotenv"
 	"gopkg.in/yaml.v3"
@@ -22,6 +25,10 @@ type Config struct {
 	Simulation     struct {
 		InitialUSDT string `yaml:"initial_usdt"`
 	} `yaml:"simulation"`
+	Exchange struct {
+		Symbols []string          `yaml:"symbols"`
+		Indexes map[string]string `yaml:"indexes"`
+	} `yaml:"exchange"`
 	Binance struct {
 		Endpoint string   `yaml:"endpoint"`
 		Symbols  []string `yaml:"symbols"`
@@ -83,7 +90,7 @@ func Load(serviceName string, port string) *Config {
 	}
 	if v := os.Getenv("EXCHANGE_PG_PORT"); v != "" {
 		port, err := strconv.Atoi(v)
-		if err != nil || port < 1 || port > 65535 {
+		if err != nil || port < 1 || port > constant.MaxPort {
 			panic("invalid EXCHANGE_PG_PORT")
 		}
 		config.PostgresConfig.Port = port
@@ -100,9 +107,40 @@ func Load(serviceName string, port string) *Config {
 	if v := os.Getenv("EXCHANGE_JWT_SECRET"); v != "" {
 		config.JWTConfig.Secret = v
 	}
+	for _, symbol := range config.Exchange.Symbols {
+		if symbol == "" || slices.Contains(config.Binance.Symbols, symbol) {
+			panic("invalid or conflicting exchange symbol: " + symbol)
+		}
+	}
+	for symbol, index := range config.Exchange.Indexes {
+		if !slices.Contains(config.Exchange.Symbols, symbol) || !slices.Contains(config.Binance.Symbols, index) {
+			panic("invalid perpetual index: " + symbol)
+		}
+	}
+	if os.Getenv("EXCHANGE_INTERNAL_TRADING") != "1" {
+		config.Exchange.Symbols = nil
+		config.Exchange.Indexes = nil
+	}
 	config.Name = serviceName
-	config.Host = "localhost"
+	config.Host = constant.DefaultHost
 	config.Port = port
-	config.Mode = "dev"
+	config.Mode = constant.ModeDev
 	return &config
+}
+
+// SupportsSpot fails closed when a symbol is missing or has two sources.
+func (c *Config) SupportsSpot(symbol string, simulation bool) bool {
+	if c == nil || symbol == "" {
+		return false
+	}
+	external := slices.Contains(c.Binance.Symbols, symbol)
+	internal := c.Internal(symbol) && c.Exchange.Indexes[symbol] == ""
+	return external != internal && simulation == external
+}
+
+func (c *Config) Internal(symbol string) bool {
+	return c != nil && symbol != "" && slices.Contains(c.Exchange.Symbols, symbol) && !slices.Contains(c.Binance.Symbols, symbol)
+}
+func (c *Config) Perpetual(symbol string) bool {
+	return c.Internal(symbol) && c.Exchange.Indexes[symbol] != ""
 }

@@ -1,6 +1,8 @@
 package account
 
 import (
+	"time"
+
 	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
 
@@ -74,9 +76,11 @@ func Freeze(tx *gorm.DB, memberID int64, symbol string, isSim bool, amount decim
 	}
 	acc.Available = acc.Available.Sub(amount)
 	acc.Frozen = acc.Frozen.Add(amount)
-	if err := tx.Model(acc).Updates(map[string]interface{}{
-		"available": acc.Available,
-		"frozen":    acc.Frozen,
+	acc.UpdatedAt = time.Now().UnixMilli()
+	if err := tx.Model(acc).UpdateColumns(map[string]interface{}{
+		"updated_at": acc.UpdatedAt,
+		"available":  acc.Available,
+		"frozen":     acc.Frozen,
 	}).Error; err != nil {
 		return nil, err
 	}

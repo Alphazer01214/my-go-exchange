@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
-	"github.com/shopspring/decimal"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
 	"my-go-exchange/internal/account"
+	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
 	"my-go-exchange/internal/exchange_api"
 	"my-go-exchange/internal/market"
@@ -16,11 +20,10 @@ import (
 	"my-go-exchange/internal/platform/auth"
 	"my-go-exchange/internal/platform/config"
 	"my-go-exchange/internal/platform/database"
-	"net/http/httptest"
-	"os"
-	"strings"
-	"testing"
-	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 )
 
 type simEvents []entity.SimulationEvent
@@ -49,7 +52,7 @@ func TestPostgresSimulationAPI(t *testing.T) {
 	member.NewApi(cfg, member.NewService(cfg, tx)).RegisterRoutes(r)
 	account.NewApi(cfg, account.NewService(tx, cfg, nil)).RegisterRoutes(r)
 	exchange_api.NewApi(cfg, exchange_api.NewService(tx, cfg, nil)).RegisterRoutes(r)
-	market.NewApi(market.NewService(tx, cfg, nil, nil, nil, nil), cfg, nil).RegisterRoutes(r)
+	market.NewApi(cfg, market.NewService(tx, cfg, nil, nil, nil, nil), nil).RegisterRoutes(r)
 	token := ""
 	call := func(method, path, body string, status int) json.RawMessage {
 		t.Helper()
@@ -109,7 +112,9 @@ func TestPostgresSimulationAPI(t *testing.T) {
 	if !strings.Contains(string(call("GET", "/accounts/transactions", "", 200)), `"total":1`) {
 		t.Fatal("duplicate grant")
 	}
-	call("GET", "/accounts?is_sim=false", "", 400)
+	if !strings.Contains(string(call("GET", "/accounts?is_sim=false", "", 200)), `"total":0`) {
+		t.Fatal("simulation grant leaked into internal spot accounts")
+	}
 	call("POST", "/exchange/order/place/perpetual", "{}", 400)
 	orderPath := "/exchange/order/place/spot"
 	body := `{"client_id":111,"symbol":"BTC/USDT","order_type":"limit","order_side":"buy","price":"100","amount":"1000","is_sim":true}`
@@ -128,7 +133,7 @@ func TestPostgresSimulationAPI(t *testing.T) {
 	}
 	path := "/exchange/order/" + o.OrderID
 	call("GET", path, "", 200)
-	token, _ = auth.GenerateToken(cfg.JWTConfig.Secret, session.Member.ID+1000000, auth.RoleUser, time.Hour)
+	token, _ = auth.GenerateToken(cfg.JWTConfig.Secret, session.Member.ID+1000000, constant.RoleUser, time.Hour)
 	call("GET", path, "", 404)
 	call("GET", path+"/trades", "", 404)
 	call("GET", "/exchange/order/history?member_id="+fmt.Sprint(session.Member.ID), "", 403)

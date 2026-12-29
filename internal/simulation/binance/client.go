@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
 	"my-go-exchange/internal/simulation"
 
@@ -28,7 +29,7 @@ func New(endpoint string, sink simulation.Service) *Client {
 	return &Client{endpoint: strings.TrimRight(endpoint, "/"), sink: sink}
 }
 
-var pair = regexp.MustCompile("^[A-Z0-9]+(/[A-Z0-9]+)?$")
+var pair = regexp.MustCompile(constant.BinancePairPattern)
 
 // Subscribe configures the local spot symbols before Start.
 func (c *Client) Subscribe(ctx context.Context, symbols []string) error {
@@ -64,7 +65,7 @@ func (c *Client) Start(ctx context.Context) error {
 	var wg sync.WaitGroup
 	for remote, local := range c.symbols {
 		wg.Go(func() {
-			delay := time.Second
+			delay := constant.BinanceRetryDelay
 			var lastSeq, lastTrade int64
 			for ctx.Err() == nil {
 				start := time.Now()
@@ -72,8 +73,8 @@ func (c *Client) Start(ctx context.Context) error {
 				if ctx.Err() != nil {
 					return
 				}
-				if time.Since(start) > time.Minute {
-					delay = time.Second
+				if time.Since(start) > constant.BinanceRetryResetAfter {
+					delay = constant.BinanceRetryDelay
 				}
 				log.Printf("binance %s: %v, reconnect in %s", local, err, delay)
 				select {
@@ -81,7 +82,7 @@ func (c *Client) Start(ctx context.Context) error {
 					return
 				case <-time.After(delay):
 				}
-				delay = min(delay*2, 30*time.Second)
+				delay = min(delay*2, constant.BinanceMaxRetryDelay)
 			}
 		})
 	}
@@ -97,10 +98,10 @@ type packet struct {
 
 func (c *Client) stream(ctx context.Context, remote, local string, lastSeq, lastTrade *int64) error {
 	prefix := remote + "@"
-	streams := []string{prefix + "depth20@100ms", prefix + "trade", prefix + "ticker", prefix + "kline_1m"}
+	streams := []string{prefix + constant.BinanceDepthStream, prefix + constant.BinanceTradeStream, prefix + constant.BinanceTickerStream, prefix + constant.BinanceKlineStream}
 	addr := c.endpoint + "/stream?streams=" + strings.Join(streams, "/")
 	dial := *websocket.DefaultDialer
-	dial.HandshakeTimeout = 10 * time.Second
+	dial.HandshakeTimeout = constant.BinanceHandshakeTimeout
 	conn, resp, err := dial.DialContext(ctx, addr, nil)
 	if err != nil {
 		if resp != nil {
@@ -110,16 +111,16 @@ func (c *Client) stream(ctx context.Context, remote, local string, lastSeq, last
 		return err
 	}
 	log.Printf("binance spot connected: %s -> %s", remote, local)
-	conn.SetReadLimit(1 << 20)
+	conn.SetReadLimit(constant.BinanceReadLimit)
 	// Timestamp at the socket, before Kafka backpressure. Disconnect on overflow
 	// instead of treating delayed depth as a fresh executable quote.
-	frames := make(chan packet, 4096)
+	frames := make(chan packet, constant.BinanceQueueSize)
 	stopped := make(chan error, 1)
 	go func() {
 		defer close(frames)
 		for {
 			var p packet
-			conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+			conn.SetReadDeadline(time.Now().Add(constant.BinanceReadTimeout))
 			if err := conn.ReadJSON(&p); err != nil {
 				stopped <- err
 				return
@@ -134,7 +135,7 @@ func (c *Client) stream(ctx context.Context, remote, local string, lastSeq, last
 		}
 	}()
 	defer conn.Close()
-	ticker := time.NewTicker(50 * time.Millisecond)
+	ticker := time.NewTicker(constant.BinanceFlushInterval)
 	defer ticker.Stop()
 	batch := entity.ExternalMarket{Symbol: local}
 	flush := func() error {
@@ -174,10 +175,10 @@ func (c *Client) stream(ctx context.Context, remote, local string, lastSeq, last
 				if seq <= *lastSeq {
 					continue
 				}
-				if time.Now().UnixMilli()-p.received > 2000 {
+				if time.Now().UnixMilli()-p.received > constant.BinanceMaxBacklog.Milliseconds() {
 					return errors.New("stale Binance depth")
 				}
-				if err := c.sink.Depth(ctx, "binance", seq, bid, ask); err != nil {
+				if err := c.sink.Depth(ctx, constant.MarketSourceBinance, seq, bid, ask); err != nil {
 					return err
 				}
 				*lastSeq = seq
@@ -194,7 +195,7 @@ func (c *Client) stream(ctx context.Context, remote, local string, lastSeq, last
 					continue
 				}
 				batch.Trades = append(batch.Trades, trade)
-				if len(batch.Trades) >= 256 {
+				if len(batch.Trades) >= constant.BinanceTradeBatchSize {
 					if err := flush(); err != nil {
 						return err
 					}

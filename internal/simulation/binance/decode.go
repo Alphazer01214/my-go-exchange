@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
 
 	"github.com/shopspring/decimal"
@@ -17,8 +18,8 @@ func parseDepth(symbol string, p packet) (int64, entity.Plate, entity.Plate, err
 		Bids [][]decimal.Decimal `json:"bids"`
 		Asks [][]decimal.Decimal `json:"asks"`
 	}
-	bid := entity.Plate{Symbol: symbol, Side: "bid", Timestamp: p.received}
-	ask := entity.Plate{Symbol: symbol, Side: "ask", Timestamp: p.received}
+	bid := entity.Plate{Symbol: symbol, Side: constant.PlateSideBid, Timestamp: p.received}
+	ask := entity.Plate{Symbol: symbol, Side: constant.PlateSideAsk, Timestamp: p.received}
 	if err := json.Unmarshal(p.Data, &d); err != nil {
 		return 0, bid, ask, err
 	}
@@ -33,7 +34,7 @@ func parseDepth(symbol string, p packet) (int64, entity.Plate, entity.Plate, err
 			}
 			if i > 0 {
 				cmp := row[0].Cmp(rows[i-1][0])
-				if (plate.Side == "bid" && cmp >= 0) || (plate.Side == "ask" && cmp <= 0) {
+				if (plate.Side == constant.PlateSideBid && cmp >= 0) || (plate.Side == constant.PlateSideAsk && cmp <= 0) {
 					return errors.New("unsorted depth")
 				}
 			}
@@ -73,7 +74,7 @@ func parseTrade(local, remote string, data []byte) (entity.TradeEvent, error) {
 // Binance uses case-sensitive single-letter keys. Map lookup avoids encoding/json
 // treating O (open time) as o (open price) and T (close time) as t.
 func bar(symbol string, obj map[string]json.RawMessage) (entity.KLine, error) {
-	k := entity.KLine{Symbol: symbol, Period: "1m"}
+	k := entity.KLine{Symbol: symbol, Period: constant.KlinePeriod1m}
 	for key, dst := range map[string]*decimal.Decimal{"o": &k.Open, "c": &k.Close, "h": &k.High, "l": &k.Low, "v": &k.Volume, "q": &k.Turnover} {
 		if err := json.Unmarshal(obj[key], dst); err != nil {
 			return k, err

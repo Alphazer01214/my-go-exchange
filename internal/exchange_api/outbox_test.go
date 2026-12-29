@@ -78,17 +78,17 @@ func TestConcurrentSimulation(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	a, err := accounts.GetAccount(m.ID, "USDT", true)
+	a, err := accounts.GetAccount(t.Context(), m.ID, "USDT", true, constant.InstrumentTypeSpot)
 	check(err)
 	if a.Balance.String() != "100000" || a.Frozen.String() != "1000.1" {
 		t.Fatal(a)
 	}
-	orders, err := s.ListOpen(m.ID, "")
+	orders, err := s.ListOpen(t.Context(), m.ID, "", true)
 	check(err)
 	if len(orders) != 1 {
 		t.Fatal(orders)
 	}
-	check(s.CancelSimulation(m.ID, orders[0].OrderID))
+	check(s.CancelOrder(m.ID, orders[0].OrderID))
 	if _, err = s.dispatchOne(t.Context()); err == nil {
 		t.Fatal("expected broker failure")
 	}

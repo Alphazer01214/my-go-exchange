@@ -61,7 +61,7 @@ func must(t *testing.T, err error) {
 
 func num(s string) decimal.Decimal { return decimal.RequireFromString(s) }
 
-func simulator(t *testing.T, side string) *Service {
+func settlementDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	must(t, err)
@@ -74,19 +74,34 @@ func simulator(t *testing.T, side string) *Service {
 	}
 	// SQLite's GORM migrator creates indexes in main instead of the attached schema.
 	must(t, db.Exec(`CREATE TABLE exchange."order" (
-		id INTEGER PRIMARY KEY, order_id TEXT UNIQUE, account_id INTEGER, member_id INTEGER,
+		id INTEGER PRIMARY KEY, order_id TEXT UNIQUE, account_id INTEGER, member_id INTEGER, client_id INTEGER,
 		is_simulation BOOLEAN, symbol TEXT, order_type TEXT, order_side TEXT, instrument_type TEXT,
+		position_side TEXT, position_margin_mode TEXT, margin TEXT, leverage TEXT,
 		status TEXT, price TEXT, base_amount TEXT, remain_amount TEXT, quote_amount TEXT,
-		simulation_fee_rate TEXT, turnover TEXT, fee TEXT, updated_at INTEGER,
-		completed_at INTEGER, cancelled_at INTEGER)`).Error)
-	for _, model := range []any{&entity.Account{}, &entity.Transaction{}, &entity.TradeDetail{}, &entity.Instrument{}} {
+		simulation_fee_rate TEXT, fee_rate TEXT, cancel_remain_amount TEXT, turnover TEXT, fee TEXT, created_at INTEGER, updated_at INTEGER,
+		completed_at INTEGER, cancelled_at INTEGER, expired_at INTEGER)`).Error)
+	// SQLite NUMERIC affinity can round decimal strings through float64.
+	// Keep exact balances and ledger amounts for decimal.Equal assertions.
+	must(t, db.Exec(`CREATE TABLE accounts.account (
+		id INTEGER PRIMARY KEY, member_id INTEGER, type TEXT, asset TEXT, is_simulation BOOLEAN,
+		balance TEXT, available TEXT, frozen TEXT, margin TEXT, deficit TEXT, enable BOOLEAN,
+		created_at INTEGER, updated_at INTEGER, UNIQUE(member_id,type,asset,is_simulation))`).Error)
+	must(t, db.Exec(`CREATE TABLE accounts."transaction" (
+		id INTEGER PRIMARY KEY, member_id INTEGER, account_id INTEGER, asset TEXT, tx_type TEXT,
+		amount TEXT, fee TEXT, balance TEXT, message TEXT, remark TEXT, status TEXT, created_at INTEGER)`).Error)
+	for _, model := range []any{&entity.TradeDetail{}, &entity.Instrument{}} {
 		must(t, db.Migrator().CreateTable(model))
 	}
-	must(t, db.Exec("CREATE UNIQUE INDEX accounts.identity_idx ON account(member_id,type,asset,is_simulation)").Error)
+	return db
+}
+
+func simulator(t *testing.T, side string) *Service {
+	t.Helper()
+	db := settlementDB(t)
 	inst := entity.Instrument{Symbol: "BTCUSDT", Type: "spot", BaseAsset: "BTC", QuoteAsset: "USDT"}
 	must(t, db.Create(&inst).Error)
 	o := entity.Order{OrderID: "o", AccountID: 3, MemberID: 1, IsSimulation: true, Symbol: inst.Symbol, OrderType: "limit", OrderSide: side, InstrumentType: "spot", Status: "new", Price: num("100"), BaseAmount: num("10"), RemainAmount: num("10"), QuoteAmount: num("1000"), SimulationFeeRate: num("0.01")}
-	must(t, db.Omit("ClientID", "PositionSide", "PositionMarginMode", "Margin", "Leverage", "CreatedAt", "ExpiredAt").Create(&o).Error)
+	must(t, db.Create(&o).Error)
 	asset, frozen := "USDT", num("1010")
 	if side == "sell" {
 		asset, frozen = "BTC", num("10")

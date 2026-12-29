@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+
+	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/market"
 	"my-go-exchange/internal/platform/app"
 	"my-go-exchange/internal/platform/cache"
@@ -12,7 +14,7 @@ import (
 )
 
 func main() {
-	cfg := config.Load("market", "6004")
+	cfg := config.Load(constant.ServiceMarket, constant.PortMarket)
 	db, err := database.Open(cfg.PostgresConfig)
 	if err != nil {
 		panic(err)
@@ -25,8 +27,8 @@ func main() {
 	ctx := context.Background()
 	service.Start(ctx)
 
-	router := app.NewRouter("dev")
-	market.NewApi(service, cfg, hub).RegisterRoutes(router)
+	router := app.NewRouter(cfg.Mode)
+	market.NewApi(cfg, service, hub).RegisterRoutes(router)
 	app.Run(cfg, router)
 
 }

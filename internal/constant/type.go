@@ -10,7 +10,6 @@ const (
 	TxTypeReward   = "reward"
 	TxTypeDevidend = "devidend" // 分红
 	TxTypeMining   = "mining"   // 挖矿
-
 )
 
 const (
@@ -21,11 +20,35 @@ const (
 )
 
 const (
-	OrderTypeLimit  = "limit"
-	OrderTypeMarket = "market"
+	AccountTypeContract  = "contract"
+	OrderTypeLiquidation = "liquidation"
+	OrderTypeLimit       = "limit"
+	OrderTypeMarket      = "market"
 )
 
 const (
 	InstrumentTypeSpot      = "spot"
 	InstrumentTypePerpetual = "perpetual"
+)
+
+const (
+	MarginModeCross    = "cross"
+	MarginModeIsolated = "isolated"
+	AmountUnitBase     = "base"
+	AmountUnitQuote    = "quote"
+	AmountUnitContract = "contract"
+)
+
+const (
+	TxTypeSimulationInit = "simulation_init"
+	TxTypePerpetual      = "perpetual"
+	TxTypeLiquidation    = "liquidation"
+	TxTypeFunding        = "funding"
+	SimulationAsset      = "USDT"
+)
+
+const (
+	BlockchainTransactionExchange string = TxTypeExchange
+	BlockchainTransactionDeposit  string = TxTypeDeposit
+	BlockchainTransactionWithdraw string = TxTypeWithdraw
 )

@@ -4,8 +4,11 @@ package httpx
 
 import (
 	"fmt"
-	"my-go-exchange/internal/platform/auth"
 	"net/http"
+	"strconv"
+
+	"my-go-exchange/internal/constant"
+	"my-go-exchange/internal/platform/auth"
 
 	"github.com/gin-gonic/gin"
 )
@@ -16,17 +19,9 @@ type Result struct {
 	Data    interface{} `json:"data"`
 }
 
-const (
-	CodeSuccess      = 0
-	CodeBadRequest   = 400
-	CodeUnauthorized = 401
-	CodeForbidden    = 403
-	CodeServerError  = 500
-)
-
 func Success(c *gin.Context, data interface{}) {
 	c.JSON(http.StatusOK, Result{
-		Code:    CodeSuccess,
+		Code:    constant.CodeSuccess,
 		Message: "success",
 		Data:    data,
 	})
@@ -37,8 +32,8 @@ func Fail(c *gin.Context, code int, message string) {
 }
 
 func FailWithDetail(c *gin.Context, code int, message string, detail interface{}) {
-	if code < 400 || code > 599 {
-		code = CodeServerError
+	if code < constant.CodeBadRequest || code > constant.MaxErrorStatus {
+		code = constant.CodeServerError
 	}
 	c.JSON(code, Result{
 		Code:    code,
@@ -50,24 +45,24 @@ func FailWithDetail(c *gin.Context, code int, message string, detail interface{}
 // Auth 通过 secret 认证
 func Auth(secret string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		header := c.GetHeader("Authorization")
-		if len(header) <= 7 || header[:7] != "Bearer " {
-			Fail(c, CodeUnauthorized, "invalid Authorization header")
+		token := GetToken(c)
+		if token == "" {
+			Fail(c, constant.CodeUnauthorized, "invalid Authorization header")
 			c.Abort()
 			return
 		}
-		claim, err := auth.ParseToken(header[7:], secret)
+		claim, err := auth.ParseToken(token, secret)
 		if err != nil {
-			Fail(c, CodeUnauthorized, "invalid or expired token")
+			Fail(c, constant.CodeUnauthorized, "invalid or expired token")
 			c.Abort()
 			return
 		}
-		if claim.Role == auth.RoleAdmin {
-			c.Set("admin_id", claim.Subject)
+		if claim.Role == constant.RoleAdmin {
+			c.Set(constant.ContextAdminID, claim.Subject)
 		} else {
-			c.Set("user_id", claim.Subject)
+			c.Set(constant.ContextUserID, claim.Subject)
 		}
-		c.Set("role", claim.Role)
+		c.Set(constant.ContextRole, claim.Role)
 		c.Next()
 
 	}
@@ -80,9 +75,9 @@ func RequireRole(roles ...string) gin.HandlerFunc {
 		allowed[role] = struct{}{}
 	}
 	return func(c *gin.Context) {
-		role := c.GetString("role")
+		role := c.GetString(constant.ContextRole)
 		if _, ok := allowed[role]; !ok {
-			Fail(c, CodeForbidden, fmt.Sprintf("role %s is not allowed", role))
+			Fail(c, constant.CodeForbidden, fmt.Sprintf("role %s is not allowed", role))
 			c.Abort()
 			return
 		}
@@ -97,11 +92,20 @@ func CORS() gin.HandlerFunc {
 		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, accept, origin, Cache-Control, X-Requested-With")
 		c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT")
 
-		if c.Request.Method == "OPTIONS" {
-			c.AbortWithStatus(204)
+		if c.Request.Method == http.MethodOptions {
+			c.AbortWithStatus(http.StatusNoContent)
 			return
 		}
 
 		c.Next()
 	}
+}
+
+func ParsePage(c *gin.Context) (int, int, bool) {
+	p, e1 := strconv.Atoi(c.DefaultQuery("page", constant.DefaultPage))
+	n, e2 := strconv.Atoi(c.DefaultQuery("size", constant.DefaultPageSize))
+	if e1 != nil || e2 != nil || p < 1 || p > constant.MaxPage || n < 1 || n > constant.MaxPageSize {
+		return 0, 0, false
+	}
+	return p, n, true
 }

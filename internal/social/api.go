@@ -2,175 +2,202 @@ package social
 
 import (
 	"errors"
-	"my-go-exchange/internal/platform/auth"
-	"my-go-exchange/internal/platform/config"
-	"my-go-exchange/internal/platform/httpx"
 	"net/http"
 	"strconv"
+
+	"my-go-exchange/internal/constant"
+	"my-go-exchange/internal/platform/config"
+	"my-go-exchange/internal/platform/httpx"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
 
 type Api struct {
+	cfg     *config.Config
 	service *Service
-	cfg *config.Config
-	secret  string
 }
 
-func NewApi(cfg *config.Config, s *Service) *Api {
-	return &Api{service: s, secret: cfg.JWTConfig.Secret}
+func NewApi(cfg *config.Config, service *Service) *Api {
+	return &Api{cfg: cfg, service: service}
 }
 
-type request struct {
-	*gin.Context
-	user, id   int64
-	page, size int
-}
+func (a *Api) RegisterRoutes(r *gin.Engine) {
+	public := r.Group(constant.APIPrefix)
+	public.GET("/posts", a.listPosts)
+	public.GET("/posts/:id", readID, a.getPost)
+	public.GET("/posts/:id/comments", readID, a.listComments)
+	public.GET("/comments/:id/replies", readID, a.listReplies)
 
-func handle(fn func(request) (any, error)) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		r := request{Context: c, user: c.GetInt64("user_id")}
-		if raw, ok := c.Params.Get("id"); ok {
-			id, err := strconv.ParseInt(raw, 10, 64)
-			if err != nil || id <= 0 {
-				httpx.Fail(c, 400, "invalid id")
-				return
-			}
-			r.id = id
-		}
-		r.page, _ = strconv.Atoi(c.DefaultQuery("page", "1"))
-		r.size, _ = strconv.Atoi(c.DefaultQuery("size", "20"))
-		data, err := fn(r)
-		switch {
-		case err == nil:
-			httpx.Success(c, data)
-		case errors.Is(err, errInvalid):
-			httpx.Fail(c, 400, err.Error())
-		case errors.Is(err, gorm.ErrRecordNotFound):
-			httpx.Fail(c, 404, "not found")
-		default:
-			_ = c.Error(err)
-			httpx.Fail(c, 500, "internal error")
-		}
-	}
-}
-
-func (a *Api) RegisterRoutes(engine *gin.Engine) {
-	s := a.service
-	public := engine.Group("/api/v1")
-	public.GET("/posts", handle(func(r request) (any, error) { return s.Posts(r.Query("symbol"), r.page, r.size) }))
-	public.GET("/posts/:id", handle(func(r request) (any, error) { return s.GetPost(r.id) }))
-	public.GET("/posts/:id/comments", handle(func(r request) (any, error) {
-		switch r.DefaultQuery("sort", "time") {
-		case "time":
-			return s.GetPostCommentsByTime(r.id, r.page, r.size)
-		case "hot":
-			return s.GetPostCommentsByHot(r.id, r.page, r.size)
-		default:
-			return nil, errInvalid
-		}
-	}))
-	public.GET("/comments/:id/replies", handle(func(r request) (any, error) { return s.GetCommentReplies(r.id, r.page, r.size) }))
-
-	user := public.Group("", httpx.Auth(a.secret), httpx.RequireRole(auth.RoleUser), func(c *gin.Context) {
-		if c.GetInt64("user_id") <= 0 {
-			httpx.Fail(c, 401, "invalid member")
+	user := public.Group("", httpx.Auth(a.cfg.JWTConfig.Secret), httpx.RequireRole(constant.RoleUser), func(c *gin.Context) {
+		if c.GetInt64(constant.ContextUserID) <= 0 {
+			httpx.Fail(c, constant.CodeUnauthorized, "invalid member")
 			c.Abort()
 			return
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 256<<10)
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, constant.SocialMaxBodyBytes)
 	})
-	user.POST("/posts", handle(func(r request) (any, error) {
-		var req PostReq
-		if r.ShouldBindJSON(&req) != nil {
-			return nil, errInvalid
-		}
-		req.IP = r.ClientIP()
-		return s.Post(r.user, req)
-	}))
-	user.POST("/posts/:id/comments", handle(func(r request) (any, error) {
-		var req CommentReq
-		if r.ShouldBindJSON(&req) != nil {
-			return nil, errInvalid
-		}
-		req.PostID = r.id
-		req.IP = r.ClientIP()
-		return s.Comment(r.user, req)
-	}))
-	for path, kind := range map[string]string{"/posts/:id/like": "post_like", "/posts/:id/favorite": "favorite", "/comments/:id/like": "comment_like"} {
-		user.PUT(path, handle(func(r request) (any, error) {
-			var req struct {
-				Enabled *bool `json:"enabled"`
-			}
-			if r.ShouldBindJSON(&req) != nil || req.Enabled == nil {
-				return nil, errInvalid
-			}
-			return nil, s.SetInteraction(r.user, r.id, kind, *req.Enabled)
-		}))
+	user.POST("/posts", a.createPost)
+	user.POST("/posts/:id/comments", readID, a.createComment)
+	user.PUT("/posts/:id/like", readID, a.setInteraction(constant.InteractionPostLike))
+	user.PUT("/posts/:id/favorite", readID, a.setInteraction(constant.InteractionFavorite))
+	user.PUT("/comments/:id/like", readID, a.setInteraction(constant.InteractionCommentLike))
+	user.GET("/favorites", a.listFavorites)
+	user.GET("/notifications", a.listNotifications)
+	user.PUT("/notifications/:id/read", readID, a.readNotification)
+	user.GET("/messages/:id", readID, a.listMessages)
+	user.POST("/messages/:id", readID, a.sendMessage)
+	user.PUT("/messages/:id/read", readID, a.readMessage)
+}
+
+func readID(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		httpx.Fail(c, constant.CodeBadRequest, "invalid id")
+		c.Abort()
+		return
 	}
-	user.GET("/favorites", handle(func(r request) (any, error) { return s.Favorites(r.user, r.page, r.size) }))
-	user.GET("/notifications", handle(func(r request) (any, error) { return s.Notifications(r.user, r.page, r.size) }))
-	user.PUT("/notifications/:id/read", handle(func(r request) (any, error) { return nil, s.MarkRead(r.user, r.id, false) }))
-	user.GET("/messages/:id", handle(func(r request) (any, error) { return s.Messages(r.user, r.id, r.page, r.size) }))
-	user.POST("/messages/:id", handle(func(r request) (any, error) {
-		var req struct {
-			Content string `json:"content"`
-		}
-		if r.ShouldBindJSON(&req) != nil {
-			return nil, errInvalid
-		}
-		return s.SendMessage(r.user, r.id, req.Content)
-	}))
-	user.PUT("/messages/:id/read", handle(func(r request) (any, error) { return nil, s.MarkRead(r.user, r.id, true) }))
+	c.Set("id", id)
+}
+
+func respond(c *gin.Context, data any, err error) {
+	switch {
+	case err == nil:
+		httpx.Success(c, data)
+	case errors.Is(err, errInvalid):
+		httpx.Fail(c, constant.CodeBadRequest, err.Error())
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		httpx.Fail(c, constant.CodeNotFound, "not found")
+	default:
+		_ = c.Error(err)
+		httpx.Fail(c, constant.CodeServerError, "internal error")
+	}
+}
+
+func (a *Api) listPosts(c *gin.Context) {
+	page, size, ok := httpx.ParsePage(c)
+	if !ok {
+		respond(c, nil, errInvalid)
+		return
+	}
+	posts, err := a.service.Posts(c.Query("symbol"), page, size)
+	respond(c, posts, err)
+}
+
+func (a *Api) getPost(c *gin.Context) {
+	post, err := a.service.GetPost(c.GetInt64("id"))
+	respond(c, post, err)
+}
+
+func (a *Api) listComments(c *gin.Context) {
+	page, size, ok := httpx.ParsePage(c)
+	if !ok {
+		respond(c, nil, errInvalid)
+		return
+	}
+	switch c.DefaultQuery("sort", constant.SortTime) {
+	case constant.SortTime:
+		comments, err := a.service.GetPostCommentsByTime(c.GetInt64("id"), page, size)
+		respond(c, comments, err)
+	case constant.SortHot:
+		comments, err := a.service.GetPostCommentsByHot(c.GetInt64("id"), page, size)
+		respond(c, comments, err)
+	default:
+		respond(c, nil, errInvalid)
+	}
+}
+
+func (a *Api) listReplies(c *gin.Context) {
+	page, size, ok := httpx.ParsePage(c)
+	if !ok {
+		respond(c, nil, errInvalid)
+		return
+	}
+	replies, err := a.service.GetCommentReplies(c.GetInt64("id"), page, size)
+	respond(c, replies, err)
 }
 
 func (a *Api) createPost(c *gin.Context) {
-	ip := c.ClientIP()
 	var req PostReq
 	if c.ShouldBindJSON(&req) != nil {
-		httpx.Fail(c, 400, "invalid parameters")
+		respond(c, nil, errInvalid)
 		return
 	}
-	req.IP = ip
-
-	token := httpx.GetToken(c)
-	claim, err := auth.ParseToken(token, a.cfg.JWTConfig.Secret)
-	if err != nil {
-		httpx.Fail(c, 0, "post failed")
-		return
-	}
-	post, err := a.service.Post(claim.Subject, req)
-	if err != nil {
-		httpx.Fail(c, 0, "post failed")
-		return
-	}
-	httpx.Success(c, post)
+	req.IP = c.ClientIP()
+	post, err := a.service.Post(c.GetInt64(constant.ContextUserID), req)
+	respond(c, post, err)
 }
 
-func (a *Api) updatePost(c *gin.Context) {
-	ip := c.ClientIP()
-	var req UpdatePostReq
+func (a *Api) createComment(c *gin.Context) {
+	var req CommentReq
 	if c.ShouldBindJSON(&req) != nil {
-		httpx.Fail(c, 400, "invalid parameters")
+		respond(c, nil, errInvalid)
 		return
 	}
-	req.IP = ip
-	
-	token := httpx.GetToken(c)
-	claim, err := auth.ParseToken(token, a.cfg.JWTConfig.Secret)
-	if err != nil {
-		httpx.Fail(c, 0, "update post failed")
-		return
-	}
-	post, err := a.service.UpdatePost(claim.Subject, req)
-	if err != nil {
-		httpx.Fail(c, 0, "update post failed")
-		return
-	}
-	httpx.Success(c, post)
+	req.PostID = c.GetInt64("id")
+	req.IP = c.ClientIP()
+	comment, err := a.service.Comment(c.GetInt64(constant.ContextUserID), req)
+	respond(c, comment, err)
 }
 
-func (a *Api) comment(c *gin.Context) {
+func (a *Api) setInteraction(kind string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req InteractionReq
+		if c.ShouldBindJSON(&req) != nil || req.Enabled == nil {
+			respond(c, nil, errInvalid)
+			return
+		}
+		err := a.service.SetInteraction(c.GetInt64(constant.ContextUserID), c.GetInt64("id"), kind, *req.Enabled)
+		respond(c, nil, err)
+	}
+}
 
+func (a *Api) listFavorites(c *gin.Context) {
+	page, size, ok := httpx.ParsePage(c)
+	if !ok {
+		respond(c, nil, errInvalid)
+		return
+	}
+	posts, err := a.service.Favorites(c.GetInt64(constant.ContextUserID), page, size)
+	respond(c, posts, err)
+}
+
+func (a *Api) listNotifications(c *gin.Context) {
+	page, size, ok := httpx.ParsePage(c)
+	if !ok {
+		respond(c, nil, errInvalid)
+		return
+	}
+	items, err := a.service.Notifications(c.GetInt64(constant.ContextUserID), page, size)
+	respond(c, items, err)
+}
+
+func (a *Api) readNotification(c *gin.Context) {
+	err := a.service.MarkRead(c.GetInt64(constant.ContextUserID), c.GetInt64("id"), false)
+	respond(c, nil, err)
+}
+
+func (a *Api) listMessages(c *gin.Context) {
+	page, size, ok := httpx.ParsePage(c)
+	if !ok {
+		respond(c, nil, errInvalid)
+		return
+	}
+	messages, err := a.service.Messages(c.GetInt64(constant.ContextUserID), c.GetInt64("id"), page, size)
+	respond(c, messages, err)
+}
+
+func (a *Api) sendMessage(c *gin.Context) {
+	var req MessageReq
+	if c.ShouldBindJSON(&req) != nil {
+		respond(c, nil, errInvalid)
+		return
+	}
+	message, err := a.service.SendMessage(c.GetInt64(constant.ContextUserID), c.GetInt64("id"), req.Content)
+	respond(c, message, err)
+}
+
+func (a *Api) readMessage(c *gin.Context) {
+	err := a.service.MarkRead(c.GetInt64(constant.ContextUserID), c.GetInt64("id"), true)
+	respond(c, nil, err)
 }

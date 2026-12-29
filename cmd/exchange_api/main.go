@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+
+	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/exchange_api"
 	"my-go-exchange/internal/platform/app"
 	"my-go-exchange/internal/platform/config"
@@ -10,7 +12,7 @@ import (
 )
 
 func main() {
-	cfg := config.Load("exchange_api", "6003")
+	cfg := config.Load(constant.ServiceExchangeAPI, constant.PortExchangeAPI)
 	db, err := database.Open(cfg.PostgresConfig)
 	if err != nil {
 		panic(err)
@@ -21,7 +23,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go svc.RunOutbox(ctx)
-	router := app.NewRouter("dev")
+	router := app.NewRouter(cfg.Mode)
 	exchange_api.NewApi(cfg, svc).RegisterRoutes(router)
 	if err := app.Run(cfg, router); err != nil {
 		panic(err)

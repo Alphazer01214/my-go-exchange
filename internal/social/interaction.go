@@ -1,9 +1,11 @@
 package social
 
 import (
+	"my-go-exchange/internal/constant"
+	"my-go-exchange/internal/entity"
+
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"my-go-exchange/internal/entity"
 )
 
 // A unique member/target pair makes retries safe. Only a changed row changes the counter.
@@ -16,12 +18,12 @@ func (s *Service) SetInteraction(memberID, targetID int64, kind string, enabled 
 		column := "like_count"
 		var link any
 		switch kind {
-		case "post_like":
+		case constant.InteractionPostLike:
 			link = &entity.PostLike{MemberID: memberID, PostID: targetID}
-		case "favorite":
+		case constant.InteractionFavorite:
 			link = &entity.PostFavorite{MemberID: memberID, PostID: targetID}
 			column = "favorite_count"
-		case "comment_like":
+		case constant.InteractionCommentLike:
 			link = &entity.CommentLike{MemberID: memberID, CommentID: targetID}
 			target = publicComments(tx)
 		default:
@@ -49,7 +51,7 @@ func (s *Service) SetInteraction(memberID, targetID int64, kind string, enabled 
 
 func (s *Service) SendMessage(from, to int64, content string) (entity.ChatMessage, error) {
 	m := entity.ChatMessage{FromMemberID: from, ToMemberID: to, Content: content}
-	if from == to || !validText(content, 2000) {
+	if from == to || !validText(content, constant.MessageLimit) {
 		return entity.ChatMessage{}, errInvalid
 	}
 	err := s.write(from, func(tx *gorm.DB) error {

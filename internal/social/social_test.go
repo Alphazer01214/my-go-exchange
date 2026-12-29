@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/platform/auth"
 	"my-go-exchange/internal/platform/config"
 	"my-go-exchange/internal/platform/httpx"
@@ -29,7 +30,7 @@ func call(t *testing.T, r *gin.Engine, user int64, method, path, body string, co
 	t.Helper()
 	req := httptest.NewRequest(method, "/api/v1"+path, strings.NewReader(body))
 	if user != 0 {
-		token, err := auth.GenerateToken("test", user, auth.RoleUser, time.Hour)
+		token, err := auth.GenerateToken("test", user, constant.RoleUser, time.Hour)
 		if err != nil {
 			t.Fatal(err)
 		}

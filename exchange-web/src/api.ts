@@ -1,3 +1,4 @@
+import { API_BASE, SESSION_KEY, UNAUTHORIZED, AUTH, TIMEOUT_MS, API_ERRORS } from './constant/api'
 import { ref } from 'vue'
 interface Member {
   id: number
@@ -9,27 +10,21 @@ interface Tokens {
   refresh_token: string
 }
 type Session = Tokens & { member: Member }
-const key = 'orbit-session'
-export const session = ref<Session | null>(JSON.parse(sessionStorage.getItem(key) || 'null'))
-export const auth = ref<'' | '登录' | '注册'>('')
+export const session = ref<Session | null>(
+  JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null'),
+)
+export const auth = ref<'' | (typeof AUTH)[keyof typeof AUTH]>('')
 export const notice = ref('')
 let timer: number
 export function notify(message: string) {
   notice.value = message
   clearTimeout(timer)
-  timer = window.setTimeout(() => (notice.value = ''), 4800)
+  timer = window.setTimeout(() => (notice.value = ''), TIMEOUT_MS.notice)
 }
 function save(s: Session | null) {
   session.value = s
-  if (s) sessionStorage.setItem(key, JSON.stringify(s))
-  else sessionStorage.removeItem(key)
-}
-const errors: Record<string, string> = {
-  'invalid account or password': '账号或密码不正确',
-  'account already exists': '用户名或邮箱已注册',
-  'invalid email': '邮箱格式错误',
-  'insufficient balance': '可用余额不足',
-  'invalid request': '请检查输入格式',
+  if (s) sessionStorage.setItem(SESSION_KEY, JSON.stringify(s))
+  else sessionStorage.removeItem(SESSION_KEY)
 }
 class RequestError extends Error {
   constructor(
@@ -48,11 +43,11 @@ async function request<T>(
   const headers: Record<string, string> = {}
   if (token) headers.Authorization = 'Bearer ' + token
   if (body !== undefined) headers['Content-Type'] = 'application/json'
-  const res = await fetch('/api/v1/' + path, {
+  const res = await fetch(API_BASE + path, {
     method,
     headers,
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(9000),
+    signal: AbortSignal.timeout(TIMEOUT_MS.request),
   }).catch(() => {
     throw new Error('无法连接服务，请检查网络或后端状态')
   })
@@ -61,7 +56,7 @@ async function request<T>(
     const msg = json?.message
     throw new RequestError(
       json?.code || res.status,
-      errors[msg] || msg || '服务暂不可用，请稍后重试',
+      API_ERRORS[msg] || msg || '服务暂不可用，请稍后重试',
     )
   }
   return 'code' in json ? json.data : json
@@ -69,10 +64,12 @@ async function request<T>(
 let refreshing: Promise<void> | undefined
 async function renew(s: Session) {
   try {
-    const pair = await request<Tokens>('member/refresh', { refresh_token: s.refresh_token })
+    const pair = await request<Tokens>('member/refresh', {
+      refresh_token: s.refresh_token,
+    })
     if (session.value === s) save({ ...pair, member: s.member })
   } catch (e) {
-    if (session.value === s && e instanceof RequestError && e.status === 401) {
+    if (session.value === s && e instanceof RequestError && e.status === UNAUTHORIZED) {
       save(null)
       notify('登录已过期，请重新登录')
     }
@@ -85,7 +82,7 @@ export async function api<T>(path: string, body?: unknown, method?: string): Pro
   try {
     return await request<T>(path, body, method, s?.token)
   } catch (e) {
-    if (!s || !(e instanceof RequestError) || e.status !== 401) throw e
+    if (!s || !(e instanceof RequestError) || e.status !== UNAUTHORIZED) throw e
     if (session.value === s) await (refreshing ??= renew(s).finally(() => (refreshing = undefined)))
     if (session.value?.member !== s.member) throw e
     return request<T>(path, body, method, session.value.token)
@@ -95,7 +92,7 @@ export function readPublic<T>(path: string) {
   return request<T>(path)
 }
 export async function login(account: string, email: string, password: string) {
-  const register = auth.value === '注册'
+  const register = auth.value === AUTH.register
   const result = await request<Session>(
     register ? 'member/register' : 'member/login',
     register ? { username: account, email, password } : { account, password },
@@ -125,7 +122,9 @@ export async function logout() {
     }
 }
 export function date(ts: number) {
-  return new Date(ts < 1e12 ? ts * 1000 : ts).toLocaleString('zh-CN', { hour12: false })
+  return new Date(ts < 1e12 ? ts * 1000 : ts).toLocaleString('zh-CN', {
+    hour12: false,
+  })
 }
 export function fmt(n?: number | string, digits = 2) {
   return n == null

@@ -97,7 +97,7 @@ func (qe *QuoteEngine) validQuote() bool {
 		return false
 	}
 	age := time.Since(time.UnixMilli(q.Timestamp))
-	return age >= -time.Second && age <= 3*time.Second
+	return age >= -constant.QuoteClockSkew && age <= constant.QuoteMaxAge
 }
 
 func (qe *QuoteEngine) match(ctx context.Context, p *pendingOrder) error {
@@ -121,7 +121,7 @@ func (qe *QuoteEngine) match(ctx context.Context, p *pendingOrder) error {
 	qty := decimal.Min(p.RemainAmount, size.Sub(*used))
 	if buy {
 		budget := p.QuoteAmount.Sub(p.Turnover)
-		maxQty, _ := budget.QuoRem(price, 18)
+		maxQty, _ := budget.QuoRem(price, constant.DecimalScale)
 		qty = decimal.Min(qty, maxQty)
 	}
 	if step := qe.inst.AmountStep; step.IsPositive() {
@@ -130,7 +130,7 @@ func (qe *QuoteEngine) match(ctx context.Context, p *pendingOrder) error {
 	if !qty.IsPositive() {
 		return nil
 	}
-	turnover := price.Mul(qty).Round(18)
+	turnover := price.Mul(qty).Round(constant.DecimalScale)
 	if !turnover.IsPositive() {
 		return nil
 	}

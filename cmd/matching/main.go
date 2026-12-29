@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+
+	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/matching"
 	"my-go-exchange/internal/platform/app"
 	"my-go-exchange/internal/platform/config"
@@ -10,7 +12,7 @@ import (
 )
 
 func main() {
-	cfg := config.Load("matching", "6005")
+	cfg := config.Load(constant.ServiceMatching, constant.PortMatching)
 	db, err := database.Open(cfg.PostgresConfig)
 	if err != nil {
 		panic(err)
@@ -23,7 +25,7 @@ func main() {
 		panic(err)
 	}
 
-	if err := app.Run(cfg, app.NewRouter("dev")); err != nil {
+	if err := app.Run(cfg, app.NewRouter(cfg.Mode)); err != nil {
 		panic(err)
 	}
 }

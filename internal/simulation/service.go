@@ -2,7 +2,6 @@ package simulation
 
 import (
 	"context"
-	"time"
 
 	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
@@ -23,7 +22,7 @@ func (s Service) Depth(ctx context.Context, source string, seq int64, bid, ask e
 	if len(ask.Items) > 0 {
 		q.AskPrice, q.AskAmount = ask.Items[0].Price, ask.Items[0].Amount
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, constant.FeedPublishTimeout)
 	defer cancel()
 	if err := s.Bus.Publish(ctx, constant.TopicQuote, q.Symbol, q); err != nil {
 		return err
@@ -32,7 +31,7 @@ func (s Service) Depth(ctx context.Context, source string, seq int64, bid, ask e
 }
 
 func (s Service) Market(ctx context.Context, data entity.ExternalMarket) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, constant.FeedPublishTimeout)
 	defer cancel()
 	return s.Bus.Publish(ctx, constant.TopicExternalMarket, data.Symbol, data)
 }

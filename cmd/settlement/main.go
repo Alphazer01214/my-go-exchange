@@ -1,6 +1,7 @@
 package main
 
 import (
+	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/platform/app"
 	"my-go-exchange/internal/platform/config"
 	"my-go-exchange/internal/platform/database"
@@ -9,7 +10,7 @@ import (
 )
 
 func main() {
-	cfg := config.Load("settlement", "6007")
+	cfg := config.Load(constant.ServiceSettlement, constant.PortSettlement)
 	db, err := database.Open(cfg.PostgresConfig)
 	if err != nil {
 		panic(err)
@@ -17,7 +18,7 @@ func main() {
 	bus := mq.NewBus(cfg.KafkaConfig.Brokers)
 	defer bus.Close()
 	settlement.NewService(db, cfg, bus).Start()
-	if err := app.Run(cfg, app.NewRouter("dev")); err != nil {
+	if err := app.Run(cfg, app.NewRouter(cfg.Mode)); err != nil {
 		panic(err)
 	}
 }

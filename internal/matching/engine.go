@@ -2,126 +2,145 @@ package matching
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"log"
+	"time"
+
 	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
-	"my-go-exchange/internal/platform/mq"
-	"time"
 )
 
 type command struct {
-	op    string // submit/cancel
-	order *entity.Order
-	res   chan *entity.Order
-	done  chan struct{}
-}
-type Engine struct {
-	book *OrderBook
-	bus  *mq.Bus
-	cmds chan command
+	order  entity.Order
+	cancel bool
+	result chan error
 }
 
-func NewEngine(inst *entity.Instrument, bus *mq.Bus) *Engine {
-	return &Engine{
-		book: NewOrderBook(inst),
-		bus:  bus,
-		cmds: make(chan command, 1000),
-	}
+type Engine struct {
+	book *OrderBook
+	bus  executionPublisher
+	cmds chan command
+	done chan struct{}
+}
+
+func NewEngine(inst *entity.Instrument, bus executionPublisher) *Engine {
+	return &Engine{book: NewOrderBook(inst), bus: bus, cmds: make(chan command, constant.MatchQueueSize), done: make(chan struct{})}
 }
 
 func (e *Engine) Run(ctx context.Context) {
+	defer close(e.done)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case cmd := <-e.cmds:
-			switch cmd.op {
-			case "submit":
-				trades, filled, cancelled := e.book.Submit(cmd.order)
-				for _, order := range filled {
-					order.Status = constant.OrderStatusFilled
-					order.UpdatedAt = time.Now().UnixMilli()
-				}
-				for _, order := range cancelled {
-					order.Status = constant.OrderStatusCancelled
-					order.UpdatedAt = time.Now().UnixMilli()
-				}
-				e.publish(trades, filled)
-				if len(cancelled) > 0 {
-					e.publishJson(constant.TopicTrade, cancelled)
-				}
-				if cmd.done != nil {
-					close(cmd.done)
-				}
-
-			case "cancel":
-				cancelled := e.book.Cancel(cmd.order.OrderID)
-				if cancelled != nil {
-					cancelled.Status = constant.OrderStatusCancelled
-					cancelled.UpdatedAt = time.Now().UnixMilli()
-					e.publish(nil, nil)
-					e.publishJson(constant.TopicTrade, cancelled)
-				}
-				cmd.res <- cancelled
-			}
+			cmd.result <- e.apply(ctx, &cmd.order, cmd.cancel)
 		}
 	}
 }
 
-func (e *Engine) Submit(ctx context.Context, order *entity.Order) {
-	done := make(chan struct{})
+func (e *Engine) Submit(ctx context.Context, o *entity.Order) error { return e.dispatch(ctx, o, false) }
+func (e *Engine) Cancel(ctx context.Context, o *entity.Order) error { return e.dispatch(ctx, o, true) }
+
+func (e *Engine) dispatch(ctx context.Context, o *entity.Order, cancel bool) error {
+	if o == nil {
+		return errors.New("missing order")
+	}
+	cmd := command{order: *o, cancel: cancel, result: make(chan error, 1)}
 	select {
-	case e.cmds <- command{
-		op:    "submit",
-		order: order,
-		done:  done,
-	}:
 	case <-ctx.Done():
-		return
+		return ctx.Err()
+	case <-e.done:
+		return context.Canceled
+	case e.cmds <- cmd:
 	}
 	select {
-	case <-done:
 	case <-ctx.Done():
-		return
+		return ctx.Err()
+	case <-e.done:
+		return context.Canceled
+	case err := <-cmd.result:
+		return err
 	}
 }
 
-func (e *Engine) Cancel(ctx context.Context, order *entity.Order) *entity.Order {
-	res := make(chan *entity.Order, 1)
-	select {
-	case e.cmds <- command{
-		op:    "cancel",
-		order: order,
-		res:   res,
-	}:
-	case <-ctx.Done():
+func (e *Engine) apply(ctx context.Context, o *entity.Order, cancel bool) error {
+	if _, done := e.book.finished[o.OrderID]; done {
 		return nil
 	}
-	select {
-	case cancelled := <-res:
-		return cancelled
-	case <-ctx.Done():
-		return nil
+	if cancel {
+		if current := e.book.index[o.OrderID]; current != nil {
+			if current.order.MemberID != o.MemberID {
+				return errors.New("cancel owner mismatch")
+			}
+			o = e.book.Cancel(o.OrderID)
+		} else {
+			// The service re-read the active order from PostgreSQL. If the cancel
+			// overtook place, close it here and suppress the later submit.
+			if !e.book.acceptable(o) {
+				return nil
+			}
+			e.book.finished[o.OrderID] = struct{}{}
+		}
+		if err := e.confirm(ctx, o, constant.CancelReasonUser); err != nil {
+			return err
+		}
+	} else {
+		if e.book.seen(o.OrderID) {
+			return nil
+		}
+		if !e.book.acceptable(o) {
+			return errors.New("invalid order for book")
+		}
+		trades, _, cancelled := e.book.Submit(o)
+		// Keep large sweeps below the Kafka writer's per-message byte limit.
+		for len(trades) > 0 {
+			n := min(len(trades), constant.TradeBatchSize)
+			if err := e.publish(ctx, constant.TopicTrade, trades[:n]); err != nil {
+				return err
+			}
+			trades = trades[n:]
+		}
+		// Settlement publishes both spot and contract snapshots after commit.
+		for _, order := range cancelled {
+			reason := constant.CancelReasonSelfTrade
+			if order.OrderType == constant.OrderTypeLiquidation {
+				reason = constant.CancelReasonLiquidationIOC
+			} else if order.InstrumentType == constant.InstrumentTypePerpetual {
+				reason = constant.CancelReasonRiskOrSelfTrade
+			}
+			if err := e.confirm(ctx, order, reason); err != nil {
+				return err
+			}
+		}
 	}
+	ask, bid := e.book.Plate(constant.OrderBookDepth)
+	if err := e.publish(ctx, constant.TopicPlate, ask); err != nil {
+		return err
+	}
+	return e.publish(ctx, constant.TopicPlate, bid)
 }
 
-func (e *Engine) publish(trades []*entity.TradeEvent, filled []*entity.Order) {
-	if len(trades) > 0 {
-		e.publishJson(constant.TopicTrade, trades)
-	}
-	if len(filled) > 0 {
-		e.publishJson(constant.TopicFillOrder, filled)
-	}
-	ask, bid := e.book.Plate(50)
-	e.publishJson(constant.TopicPlate, ask)
-	e.publishJson(constant.TopicPlate, bid)
-
+func (e *Engine) confirm(ctx context.Context, o *entity.Order, reason string) error {
+	ev := entity.CancelOrderEvent{OrderID: o.OrderID, MemberID: o.MemberID, Symbol: o.Symbol, RemainAmount: o.RemainAmount,
+		CancelledAt: time.Now().UnixMilli(), Reason: reason}
+	return e.publish(ctx, constant.TopicCancelOrderSuccess, &ev)
 }
 
-func (e *Engine) publishJson(topic string, value interface{}) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := e.bus.Publish(ctx, topic, e.book.Inst.Symbol, value); err != nil {
-		fmt.Println("publish err:", err)
+// Keep ownership of the command and its original IDs until Kafka acknowledges.
+func (e *Engine) publish(ctx context.Context, topic string, value any) error {
+	for {
+		attempt, cancel := context.WithTimeout(ctx, constant.PublishTimeout)
+		err := e.bus.Publish(attempt, topic, e.book.Inst.Symbol, value)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		log.Printf("matching %s %s: %v", e.book.Inst.Symbol, topic, err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(constant.KafkaRetryDelay):
+		}
 	}
 }

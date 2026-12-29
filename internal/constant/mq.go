@@ -1,5 +1,7 @@
 package constant
 
+import "time"
+
 // common
 const (
 	TopicPlaceOrder  = "place_order"
@@ -23,4 +25,23 @@ const (
 	TopicSimulationRejected    = "simulation_execution_rejected"
 	TopicSimulationEventFill   = "fill_simulation"
 	TopicSimulationEventCancel = "cancel_simulation"
+)
+
+const (
+	GroupMarket         = "market"
+	GroupMatching       = "matching"
+	GroupSettlement     = "exchange"
+	GroupSettlementMark = "settlement-mark"
+)
+
+const (
+	KafkaBatchTimeout           = 10 * time.Millisecond
+	KafkaLookupTimeout          = 5 * time.Second
+	KafkaLookupLogEvery         = 10
+	KafkaPartitionWatchInterval = 3 * time.Second
+	KafkaMaxBytes               = 10 << 20
+	KafkaRetryDelay             = time.Second
+	PublishTimeout              = 5 * time.Second
+	FeedPublishTimeout          = 2 * time.Second
+	OutboxPollInterval          = 100 * time.Millisecond
 )

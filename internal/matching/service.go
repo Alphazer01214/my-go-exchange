@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
+	"time"
+
 	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
 	"my-go-exchange/internal/platform/config"
 	"my-go-exchange/internal/platform/mq"
-	"sync"
-	"time"
+	"my-go-exchange/internal/position"
 
 	"gorm.io/gorm"
 )
@@ -18,163 +20,172 @@ type Service struct {
 	db  *gorm.DB
 	cfg *config.Config
 	bus *mq.Bus
-
-	mu      sync.Mutex
-	assets  map[string]*entity.Asset      // symbol -> asset
-	insts   map[string]*entity.Instrument // symbol -> instrument
-	engines map[string]*Engine            // symbol -> engine
-	sim     map[string]*QuoteEngine       // symbol -> quote engine
+	// Built before starting consumers; the maps are immutable after Start.
+	engines map[string]*Engine
+	sim     map[string]*QuoteEngine
 }
 
 func NewService(db *gorm.DB, cfg *config.Config, bus *mq.Bus) *Service {
-	return &Service{
-		db:      db,
-		cfg:     cfg,
-		bus:     bus,
-		assets:  make(map[string]*entity.Asset),
-		insts:   make(map[string]*entity.Instrument),
-		engines: make(map[string]*Engine),
-		sim:     make(map[string]*QuoteEngine),
-	}
+	return &Service{db: db, cfg: cfg, bus: bus, engines: make(map[string]*Engine), sim: make(map[string]*QuoteEngine)}
 }
 
 func (s *Service) Start(ctx context.Context) error {
-	var assets []entity.Asset
 	var insts []entity.Instrument
-	if err := s.db.Find(&insts).Error; err != nil {
+	if err := s.db.WithContext(ctx).Find(&insts).Error; err != nil {
 		return err
 	}
-	if err := s.db.Find(&assets).Error; err != nil {
+	// A queued place is still owned by the outbox. Resting it here would lose
+	// the first submit (and could leave a crossed book) when Kafka recovers.
+	var orders []entity.Order
+	if err := s.db.WithContext(ctx).Where("status IN ? AND cancel_remain_amount IS NULL", []string{constant.OrderStatusNew, constant.OrderStatusPartial}).
+		Where("order_id NOT IN (?)", s.db.Table("exchange.order_outbox").Select("order_id").Where("topic=?", constant.TopicPlaceOrder)).
+		Order("created_at, id").Find(&orders).Error; err != nil {
 		return err
 	}
-
-	s.mu.Lock()
-	// start engines
 	for _, inst := range insts {
-		s.insts[inst.Symbol] = &inst
 		key := inst.Symbol + "|" + inst.Type
-		s.engines[key] = NewEngine(&inst, s.bus)
-		if inst.Type == constant.InstrumentTypeSpot {
+		if inst.Type == constant.InstrumentTypeSpot && s.cfg.SupportsSpot(inst.Symbol, true) {
 			s.sim[key] = NewQuoteEngine(&inst, s.bus)
 			go s.sim[key].Run(ctx)
 		}
-
-		go s.engines[key].Run(ctx)
+		if (inst.Type == constant.InstrumentTypePerpetual && s.cfg.Perpetual(inst.Symbol)) || (inst.Type == constant.InstrumentTypeSpot && s.cfg.SupportsSpot(inst.Symbol, false)) {
+			s.engines[key] = NewEngine(&inst, s.bus)
+		}
 	}
-	s.mu.Unlock()
-
-	// rebuild orders
-	var orders []entity.Order
-	if err := s.db.Where("status = ? or status = ?", constant.OrderStatusNew, constant.OrderStatusPartial).Order("created_at asc").Find(&orders).Error; err != nil {
-		return err
-	}
-
-	for idx := range orders {
-		order := &orders[idx]
-		if order.IsSimulation {
-			qe := s.getQuoteEngine(order.Symbol + "|" + order.InstrumentType)
+	for i := range orders {
+		o := &orders[i]
+		key := o.Symbol + "|" + o.InstrumentType
+		if o.IsSimulation {
+			qe := s.sim[key]
+			// Removed instruments can still be cancelled.
 			if qe == nil {
-				return fmt.Errorf("no simulation engine for %s/%s", order.Symbol, order.InstrumentType)
+				continue
 			}
 			var fills int64
-			if order.Status == constant.OrderStatusPartial {
-				if err := s.db.Model(&entity.TradeDetail{}).Where("order_id = ?", order.OrderID).Count(&fills).Error; err != nil {
+			if o.Status == constant.OrderStatusPartial {
+				if err := s.db.Model(&entity.TradeDetail{}).Where("order_id=?", o.OrderID).Count(&fills).Error; err != nil {
 					return err
 				}
 			}
-			if err := qe.Rest(ctx, order, fills); err != nil {
+			if err := qe.Rest(ctx, o, fills); err != nil {
 				return err
 			}
 			continue
 		}
-		if engine := s.getEngine(order.Symbol + "|" + order.InstrumentType); engine != nil {
-			engine.book.Rest(order)
+		if o.FeeRate == nil {
+			log.Printf("legacy order %s requires reconciliation; not restored", o.OrderID)
+			continue
+		}
+		if e := s.engines[key]; e != nil {
+			if o.OrderType == constant.OrderTypeLiquidation {
+				if err := e.apply(ctx, o, true); err != nil {
+					return err
+				}
+				continue
+			}
+			e.book.Rest(o)
 		}
 	}
-	// init finished, start consuming
-	go s.bus.Consume(ctx, "matching", constant.TopicPlaceOrder, s.consumeOrder)
-	go s.bus.Consume(ctx, "matching", constant.TopicCancelOrder, s.consumeCancel)
-	go s.bus.Consume(ctx, "matching", constant.TopicQuote, s.consumeQuote)
-
+	for _, e := range s.engines {
+		if e.book.Inst.Type == constant.InstrumentTypeSpot || s.cfg.Perpetual(e.book.Inst.Symbol) {
+			ask, bid := e.book.Plate(constant.OrderBookDepth)
+			if err := e.publish(ctx, constant.TopicPlate, ask); err != nil {
+				return err
+			}
+			if err := e.publish(ctx, constant.TopicPlate, bid); err != nil {
+				return err
+			}
+		}
+		go e.Run(ctx)
+	}
+	go s.bus.Consume(ctx, constant.GroupMatching, constant.TopicPlaceOrder, s.consumeOrder)
+	go s.bus.Consume(ctx, constant.GroupMatching, constant.TopicCancelOrder, s.consumeCancel)
+	go s.bus.Consume(ctx, constant.GroupMatching, constant.TopicQuote, s.consumeQuote)
 	return nil
 }
 
 func (s *Service) consumeOrder(ctx context.Context, _, value interface{}) error {
-	data := value.([]byte)
-	var order entity.Order
-	if err := json.Unmarshal(data, &order); err != nil {
-		return err
-	}
-	if order.IsSimulation {
-		quote := s.getQuoteEngine(order.Symbol + "|" + order.InstrumentType)
-		if quote == nil {
-			return fmt.Errorf("no simulation engine for %s/%s", order.Symbol, order.InstrumentType)
-		}
-		return quote.Submit(ctx, &order)
-	} else {
-		engine := s.getEngine(order.Symbol + "|" + order.InstrumentType)
-		if engine == nil {
-			return nil
-		}
-		engine.Submit(ctx, &order)
-	}
-
-	return nil
-
+	return s.consumeCommand(ctx, value, false)
 }
+
 func (s *Service) consumeCancel(ctx context.Context, _, value interface{}) error {
-	var order entity.Order
-	data := value.([]byte)
-	if err := json.Unmarshal(data, &order); err != nil {
+	return s.consumeCommand(ctx, value, true)
+}
+
+func (s *Service) consumeCommand(ctx context.Context, value any, cancel bool) error {
+	var msg entity.Order
+	if err := json.Unmarshal(value.([]byte), &msg); err != nil {
 		return err
 	}
-	if order.IsSimulation {
-		quote := s.getQuoteEngine(order.Symbol + "|" + order.InstrumentType)
-		if quote == nil {
-			return fmt.Errorf("no simulation engine for %s/%s", order.Symbol, order.InstrumentType)
-		}
-		return quote.Cancel(ctx, &order)
+	// Never replay a stale command using its original quantity or owner.
+	var o entity.Order
+	res := s.db.WithContext(ctx).Where("order_id=? AND member_id=? AND symbol=? AND instrument_type=? AND is_simulation=?",
+		msg.OrderID, msg.MemberID, msg.Symbol, msg.InstrumentType, msg.IsSimulation).Limit(1).Find(&o)
+	if res.Error != nil {
+		return res.Error
 	}
-	engine := s.getEngine(order.Symbol + "|" + order.InstrumentType)
-	if engine == nil {
+	if res.RowsAffected == 0 || o.CancelRemainAmount != nil || (o.Status != constant.OrderStatusNew && o.Status != constant.OrderStatusPartial) {
 		return nil
 	}
-	// engine.Cancel(ctx, &order)
-	// 出现撤单先于挂单
-	for i := 0; i < 10; i++ {
-		if cancelled := engine.Cancel(ctx, &order); cancelled != nil {
+	key := o.Symbol + "|" + o.InstrumentType
+	if o.IsSimulation {
+		qe := s.sim[key]
+		if qe == nil {
+			if !cancel {
+				return nil
+			}
+			// A delisted simulation has no quote engine and cannot receive new fills.
+			var fills int64
+			if err := s.db.Model(&entity.TradeDetail{}).Where("order_id=?", o.OrderID).Count(&fills).Error; err != nil {
+				return err
+			}
+			return s.bus.Publish(ctx, constant.TopicSimulationExecution, o.OrderID, &entity.SimulationEvent{
+				TradeID: o.OrderID, OrderID: o.OrderID, Symbol: o.Symbol, EventType: constant.TopicSimulationEventCancel,
+				OrderSeq: fills + 1, Amount: o.RemainAmount, Timestamp: time.Now().UnixMilli()})
+		}
+		if cancel {
+			return qe.Cancel(ctx, &o)
+		}
+		return qe.Submit(ctx, &o)
+	}
+	if o.FeeRate == nil {
+		log.Printf("legacy order %s requires reconciliation", o.OrderID)
+		return nil
+	}
+	e := s.engines[key]
+	if e == nil {
+		if o.InstrumentType != constant.InstrumentTypeSpot && o.InstrumentType != constant.InstrumentTypePerpetual {
+			return fmt.Errorf("no engine for %s", key)
+		}
+		if !cancel {
 			return nil
 		}
-
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(50 * time.Millisecond):
+		// No book exists for a removed symbol. Only the owner can close its remainder.
+		return s.bus.Publish(ctx, constant.TopicCancelOrderSuccess, o.Symbol, &entity.CancelOrderEvent{
+			OrderID: o.OrderID, MemberID: o.MemberID, Symbol: o.Symbol, RemainAmount: o.RemainAmount, CancelledAt: time.Now().UnixMilli(), Reason: constant.CancelReasonDelisted})
+	}
+	if cancel {
+		return e.Cancel(ctx, &o)
+	}
+	if o.InstrumentType == constant.InstrumentTypePerpetual {
+		var inst entity.Instrument
+		if err := s.db.WithContext(ctx).Where("symbol=?", o.Symbol).First(&inst).Error; err != nil {
+			return err
+		}
+		if !position.Fresh(&inst, time.Now().UnixMilli()) {
+			return e.Cancel(ctx, &o)
 		}
 	}
-
-	return nil
+	return e.Submit(ctx, &o)
 }
 
-func (s *Service) consumeQuote(ctx context.Context, _ interface{}, value interface{}) error {
+func (s *Service) consumeQuote(ctx context.Context, _, value interface{}) error {
 	var quote entity.Quote
 	if err := json.Unmarshal(value.([]byte), &quote); err != nil {
 		return err
 	}
-	if qe := s.getQuoteEngine(quote.Symbol + "|" + constant.InstrumentTypeSpot); qe != nil {
+	if qe := s.sim[quote.Symbol+"|"+constant.InstrumentTypeSpot]; qe != nil {
 		return qe.UpdateQuote(ctx, &quote)
 	}
 	return nil
-}
-
-func (s *Service) getEngine(symbol string) *Engine {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.engines[symbol]
-}
-
-func (s *Service) getQuoteEngine(symbol string) *QuoteEngine {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.sim[symbol]
 }

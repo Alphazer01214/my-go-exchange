@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { PAGE_SIZE, AUTH } from './constant/api'
+import { COMMUNITY_TABS, COMMUNITY_LIMITS, COMMENT_SORT } from './constant/display'
 import { ref, computed } from 'vue'
 import { api, session, auth, date, notify, readPublic } from './api'
-import { symbol } from './market'
+import { symbol } from './catalog'
 interface Item {
   id: number
   member_id: number
@@ -17,13 +19,12 @@ interface Item {
   to_member_id: number
   is_read: boolean
 }
-const tabs = ['讨论', '我的收藏', '通知', '私信']
 const tab = ref(0),
   post = ref<Item>(),
   thread = ref<Item>(),
   rows = ref<Item[]>([]),
   page = ref(1),
-  sort = ref('time')
+  sort = ref<string>(COMMENT_SORT.time)
 const title = ref(''),
   content = ref(''),
   peer = ref(''),
@@ -45,7 +46,7 @@ async function load() {
   rows.value = []
   if (tab.value === 3 && !recipient.value) return
   try {
-    const url = path.value + '?page=' + page.value + '&size=20&sort=' + sort.value
+    const url = path.value + '?page=' + page.value + '&size=' + PAGE_SIZE + '&sort=' + sort.value
     const list = await (post.value || !tab.value ? readPublic<Item[]>(url) : api<Item[]>(url))
     if (version === id) rows.value = list ?? []
   } catch (e) {
@@ -54,7 +55,7 @@ async function load() {
 }
 function select(i: number, p?: Item, t?: Item) {
   if (i && !session.value) {
-    auth.value = '登录'
+    auth.value = AUTH.login
     return
   }
   tab.value = i
@@ -76,7 +77,7 @@ async function open(item: Item) {
 }
 async function write(url: string, body: unknown, method = 'POST') {
   if (!session.value) {
-    auth.value = '登录'
+    auth.value = AUTH.login
     return
   }
   if (busy.value) return
@@ -96,7 +97,12 @@ async function send() {
       ? { content: content.value }
       : post.value
         ? { content: content.value, parent_id: thread.value?.id ?? 0 }
-        : { title: title.value, symbol, content: content.value, visibility: 'public' }
+        : {
+            title: title.value,
+            symbol: symbol.value,
+            content: content.value,
+            visibility: 'public',
+          }
   const url = post.value ? 'posts/' + post.value.id + '/comments' : path.value
   const id = version
   if ((await write(url, body)) && id === version) {
@@ -133,13 +139,18 @@ function openChat() {
   <div class="page community">
     <h1>交易社区</h1>
     <section class="tabs">
-      <button v-for="(name, i) in tabs" :key="i" :class="{ active: i === tab }" @click="select(i)">
+      <button
+        v-for="(name, i) in COMMUNITY_TABS"
+        :key="i"
+        :class="{ active: i === tab }"
+        @click="select(i)"
+      >
         {{ name }}
       </button>
       <button
         v-if="!tab && !post"
         class="push primary"
-        @click="session ? (compose = !compose) : (auth = '登录')"
+        @click="session ? (compose = !compose) : (auth = AUTH.login)"
       >
         {{ compose ? '取消' : '发帖' }}
       </button>
@@ -158,27 +169,28 @@ function openChat() {
       <p>{{ post.content }}</p>
       <template v-for="(label, key) in { like: '点赞', favorite: '收藏' }" :key="key"
         ><button @click="interact(post, key, true)">
-          {{ label }} {{ key === 'like' ? post.like_count : post.favorite_count }}</button
+          {{ label }}
+          {{ key === 'like' ? post.like_count : post.favorite_count }}</button
         ><button @click="interact(post, key, false)">取消{{ label }}</button></template
       >
       <p v-if="thread">回复 #{{ thread.member_id }} · {{ thread.content }}</p>
       <select v-else v-model="sort" aria-label="评论排序" @change="goPage(1)">
-        <option value="time">最新评论</option>
-        <option value="hot">热门评论</option>
+        <option :value="COMMENT_SORT.time">最新评论</option>
+        <option :value="COMMENT_SORT.hot">热门评论</option>
       </select>
     </article>
     <form v-if="compose || post || (tab === 3 && recipient)" @submit.prevent="send">
       <input
         v-if="compose"
-        placeholder="BTC/USDT · 帖子标题"
+        :placeholder="(symbol || '市场') + ' · 帖子标题'"
         v-model.trim="title"
         required
-        maxlength="100"
+        :maxlength="COMMUNITY_LIMITS.title"
       />
       <textarea
         v-model.trim="content"
         required
-        :maxlength="compose ? 20000 : 2000"
+        :maxlength="compose ? COMMUNITY_LIMITS.post : COMMUNITY_LIMITS.comment"
         :placeholder="compose ? '分享你的交易观点' : post ? '写下评论' : '发送给会员 #' + recipient"
       ></textarea>
       <button class="primary" :disabled="busy || !content">
@@ -199,7 +211,8 @@ function openChat() {
         </h2>
         <p class="clip">{{ item.content }}</p>
         <button @click="open(item)">
-          评论 {{ item.comment_count }}　赞 {{ item.like_count }}　收藏 {{ item.favorite_count }}
+          评论 {{ item.comment_count }}　赞 {{ item.like_count }}　收藏
+          {{ item.favorite_count }}
         </button></template
       >
       <template v-else
@@ -220,9 +233,9 @@ function openChat() {
         </button></template
       >
     </article>
-    <div class="pager" v-if="page > 1 || rows.length === 20">
+    <div class="pager" v-if="page > 1 || rows.length === PAGE_SIZE">
       <button :disabled="page === 1" @click="goPage(page - 1)">上一页</button>{{ page
-      }}<button :disabled="rows.length < 20" @click="goPage(page + 1)">下一页</button>
+      }}<button :disabled="rows.length < PAGE_SIZE" @click="goPage(page + 1)">下一页</button>
     </div>
   </div>
 </template>

@@ -2,14 +2,13 @@ package exchange_api
 
 import (
 	"context"
-	"time"
+	"fmt"
+	"regexp"
 
-	"my-go-exchange/internal/account"
 	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
 	"my-go-exchange/internal/platform/config"
 
-	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -33,370 +32,115 @@ func NewService(db *gorm.DB, cfg *config.Config, bus Publisher) *Service {
 	}
 }
 
-func (s *Service) Spot(memberID int64, req PlaceSpotOrderReq) (*entity.Order, error) {
-	if req.IsSim && (req.ClientID <= 0 || req.ClientID > 9007199254740991 || !s.supports(req.Symbol) || !validNumber(req.Amount) || !validNumber(req.Price)) {
-		return nil, ErrInvalidRequest
+var number = regexp.MustCompile(fmt.Sprintf(constant.OrderNumberPattern, constant.IntegerDigits, constant.DecimalScale))
+
+func validNumber(raw string) bool { return number.MatchString(raw) }
+
+func parseLimit(memberID, clientID int64, orderType, side, rawPrice, rawAmount string) (decimal.Decimal, decimal.Decimal, error) {
+	if memberID <= 0 || clientID <= 0 || clientID > constant.MaxClientID || orderType != constant.OrderTypeLimit ||
+		(side != constant.OrderSideBuy && side != constant.OrderSideSell) || !validNumber(rawPrice) || !validNumber(rawAmount) {
+		return decimal.Zero, decimal.Zero, ErrInvalidRequest
 	}
-	var inst entity.Instrument
-	if err := s.db.Where("symbol = ?", req.Symbol).First(&inst).Error; err != nil {
+	price, err := decimal.NewFromString(rawPrice)
+	if err != nil || !price.IsPositive() {
+		return decimal.Zero, decimal.Zero, ErrInvalidRequest
+	}
+	amount, err := decimal.NewFromString(rawAmount)
+	if err != nil || !amount.IsPositive() {
+		return decimal.Zero, decimal.Zero, ErrInvalidRequest
+	}
+	return price, amount, nil
+}
+
+// 现货和永续共用同一会员、同一环境下的 client_id。先锁会员，防止并发请求重复冻结。
+func lockClientOrder(tx *gorm.DB, memberID, clientID int64, isSim bool) (*entity.Order, error) {
+	var owner entity.Member
+	if err := tx.Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).First(&owner, memberID).Error; err != nil {
 		return nil, err
 	}
-	if inst.Type != constant.InstrumentTypeSpot || req.OrderType != constant.OrderTypeLimit || (req.IsSim && (!inst.Enable || !inst.EnableExchange)) {
-		return nil, ErrInvalidRequest
+	var order entity.Order
+	prior := tx.Where("member_id = ? AND client_id = ? AND is_simulation = ?", memberID, clientID, isSim).Limit(1).Find(&order)
+	if prior.Error != nil || prior.RowsAffected == 0 {
+		return nil, prior.Error
 	}
-	if req.OrderSide != constant.OrderSideBuy && req.OrderSide != constant.OrderSideSell {
-		return nil, ErrInvalidRequest
-	}
+	return &order, nil
+}
 
-	price, err := decimal.NewFromString(req.Price)
-	if err != nil || !price.IsPositive() {
-		return nil, ErrInvalidRequest
+func checkAssets(tx *gorm.DB, base, quote string) error {
+	var count int64
+	if err := tx.Model(&entity.Asset{}).Where("symbol IN ? AND enabled", []string{base, quote}).Count(&count).Error; err != nil {
+		return err
 	}
-	if inst.PriceTick.IsPositive() && !price.Mod(inst.PriceTick).IsZero() {
-		return nil, ErrInvalidRequest
+	if count != 2 {
+		return ErrInvalidRequest
 	}
-	amount, err := decimal.NewFromString(req.Amount)
-	if err != nil || !amount.IsPositive() {
-		return nil, ErrInvalidRequest
-	}
+	return nil
+}
 
-	baseAmount := amount
-	quoteAmount := amount.Mul(price)
-	freezeAsset := inst.BaseAsset
-	freezeAmount := amount
-	if req.OrderSide == constant.OrderSideBuy {
-		baseAmount = amount.DivRound(price, 18)
-		quoteAmount = amount
-		freezeAsset = inst.QuoteAsset
+func createOrder(tx *gorm.DB, order *entity.Order) error {
+	if err := tx.Create(order).Error; err != nil {
+		return err
 	}
-	baseAmount = baseAmount.Truncate(18)
-	quoteAmount = quoteAmount.Truncate(18)
-	if req.IsSim {
-		if req.OrderSide == constant.OrderSideBuy {
-			baseAmount, _ = amount.QuoRem(price, 18)
-			if inst.AmountStep.IsPositive() {
-				baseAmount = baseAmount.Sub(baseAmount.Mod(inst.AmountStep))
-			}
-		} else if inst.AmountStep.IsPositive() && !baseAmount.Mod(inst.AmountStep).IsZero() {
-			return nil, ErrInvalidRequest
-		}
-		if !price.Mul(baseAmount).Round(18).IsPositive() {
-			return nil, ErrInvalidRequest
-		}
-	}
-	if !baseAmount.IsPositive() ||
-		(inst.MinVolume.IsPositive() && baseAmount.LessThan(inst.MinVolume)) ||
-		(inst.MaxVolume.IsPositive() && baseAmount.GreaterThan(inst.MaxVolume)) {
-		return nil, ErrInvalidRequest
-	}
+	return enqueue(tx, order.OrderID, constant.TopicPlaceOrder)
+}
 
-	now := time.Now().UnixMilli()
-	order := &entity.Order{
-		OrderID:        uuid.New().String(),
-		MemberID:       memberID,
-		ClientID:       req.ClientID,
-		Symbol:         req.Symbol,
-		InstrumentType: inst.Type,
-		OrderSide:      req.OrderSide,
-		OrderType:      req.OrderType,
-		Price:          price,
-		BaseAmount:     baseAmount,
-		QuoteAmount:    quoteAmount,
-		RemainAmount:   baseAmount,
-		Status:         constant.OrderStatusNew,
-		IsSimulation:   req.IsSim,
-		CreatedAt:      now,
-		UpdatedAt:      now,
-	}
+// CancelOrder 只受理撤单，资金由结算服务解冻。
+func (s *Service) CancelOrder(memberID int64, orderID string) error {
+	return s.requestCancel(memberID, orderID, nil)
+}
 
-	if req.IsSim {
-		order.SimulationFeeRate = inst.SellFeeRate
-		freezeAmount = baseAmount
-		if req.OrderSide == constant.OrderSideBuy {
-			order.SimulationFeeRate = inst.BuyFeeRate
-			freezeAmount = quoteAmount.Add(quoteAmount.Mul(inst.BuyFeeRate).Round(18))
+func (s *Service) requestCancel(memberID int64, orderID string, isSim *bool) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var o entity.Order
+		q := memberOrders(tx, memberID).Clauses(clause.Locking{Strength: "UPDATE"}).Where("order_id = ?", orderID)
+		if isSim != nil {
+			q = q.Where("is_simulation = ?", *isSim)
 		}
-		if order.SimulationFeeRate.IsNegative() || order.SimulationFeeRate.GreaterThan(decimal.NewFromInt(1)) {
-			return nil, ErrInvalidRequest
+		if err := q.First(&o).Error; err != nil {
+			return err
 		}
-	}
-	if err := s.db.Transaction(func(tx *gorm.DB) error {
-		funds := tx
-		if req.IsSim {
-			// Serialize identical submissions, including requests spending different assets.
-			var owner entity.Member
-			if err := tx.Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).First(&owner, memberID).Error; err != nil {
+		if o.OrderType == constant.OrderTypeLiquidation {
+			return ErrInvalidRequest
+		}
+		if o.Status == constant.OrderStatusCancelled || o.CancelRemainAmount != nil {
+			return nil
+		}
+		if o.Status != constant.OrderStatusNew && o.Status != constant.OrderStatusPartial {
+			return ErrInvalidRequest
+		}
+		if !o.IsSimulation && o.FeeRate == nil {
+			return ErrLegacyReserve
+		}
+		return enqueue(tx, o.OrderID, constant.TopicCancelOrder)
+	})
+}
+
+func (s *Service) CancelAll(memberID int64, symbol string, isSim bool) ([]string, error) {
+	var ids []string
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		err := memberOrders(tx, memberID).Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("is_simulation = ? AND symbol = ?", isSim, symbol).
+			Where("order_type <> ? AND cancel_remain_amount IS NULL", constant.OrderTypeLiquidation).
+			Where("status IN ?", []string{constant.OrderStatusNew, constant.OrderStatusPartial}).
+			Order("id").Pluck("order_id", &ids).Error
+		if err != nil {
+			return err
+		}
+		if !isSim && len(ids) > 0 {
+			var legacy int64
+			if err := tx.Model(&entity.Order{}).Where("order_id IN ? AND fee_rate IS NULL", ids).Count(&legacy).Error; err != nil {
 				return err
 			}
-			var prior entity.Order
-			found := tx.Where("member_id=? AND client_id=? AND is_simulation=?", memberID, req.ClientID, true).Limit(1).Find(&prior)
-			if found.Error != nil {
-				return found.Error
+			if legacy > 0 {
+				return ErrLegacyReserve
 			}
-			if found.RowsAffected > 0 {
-				if prior.Symbol != order.Symbol || prior.OrderSide != order.OrderSide || prior.OrderType != order.OrderType ||
-					prior.InstrumentType != order.InstrumentType || !prior.Price.Equal(price) || !prior.QuoteAmount.Equal(quoteAmount) || !prior.BaseAmount.Equal(baseAmount) {
-					return ErrClientConflict
-				}
-				order = &prior
-				return nil
-			}
-			funds = tx.Where("type = ?", constant.InstrumentTypeSpot).Session(&gorm.Session{})
 		}
-		acc, err := account.Freeze(funds, memberID, freezeAsset, req.IsSim, freezeAmount)
-		if err != nil {
-			return err
-		}
-		order.AccountID = acc.ID
-		if req.IsSim && !acc.Enable {
-			return ErrInvalidRequest
-		}
-		if err := tx.Create(order).Error; err != nil {
-			return err
-		}
-		if req.IsSim {
-			return enqueue(tx, order.OrderID, constant.TopicPlaceOrder)
-		}
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-
-	if req.IsSim {
-		return order, nil
-	}
-	if err := s.publish(constant.TopicPlaceOrder, order); err != nil {
-		return nil, err
-	}
-	return order, nil
-}
-
-func (s *Service) Perpetual(memberID int64, req PlacePerpetualOrderReq) (*entity.Order, error) {
-	if req.IsSim {
-		return nil, ErrInvalidRequest
-	}
-	var inst entity.Instrument
-	if err := s.db.Where("symbol = ?", req.Symbol).First(&inst).Error; err != nil {
-		return nil, err
-	}
-	if inst.Type != constant.InstrumentTypePerpetual || req.OrderType != constant.OrderTypeLimit {
-		return nil, ErrInvalidRequest
-	}
-	if req.OrderSide != constant.OrderSideBuy && req.OrderSide != constant.OrderSideSell {
-		return nil, ErrInvalidRequest
-	}
-	if req.PositionSide != constant.PositionSideLong && req.PositionSide != constant.PositionSideShort {
-		return nil, ErrInvalidRequest
-	}
-	if req.PositionMarginMode != MarginModeIsolated && req.PositionMarginMode != MarginModeCross {
-		return nil, ErrInvalidRequest
-	}
-
-	price, err := decimal.NewFromString(req.Price)
-	if err != nil || !price.IsPositive() {
-		return nil, ErrInvalidRequest
-	}
-	if inst.PriceTick.IsPositive() && !price.Mod(inst.PriceTick).IsZero() {
-		return nil, ErrInvalidRequest
-	}
-	amount, err := decimal.NewFromString(req.Amount)
-	if err != nil || !amount.IsPositive() {
-		return nil, ErrInvalidRequest
-	}
-	leverage, err := decimal.NewFromString(req.Leverage)
-	if err != nil || !leverage.IsPositive() {
-		return nil, ErrInvalidRequest
-	}
-	if inst.MaxLeverage.IsPositive() && leverage.GreaterThan(inst.MaxLeverage) {
-		return nil, ErrInvalidRequest
-	}
-
-	baseAmount := amount
-	switch req.AmountUnit {
-	case "", AmountUnitBase:
-	case AmountUnitQuote:
-		baseAmount = amount.DivRound(price, 18)
-	case AmountUnitContract:
-		if !inst.ContractMultiplier.IsPositive() {
-			return nil, ErrInvalidRequest
-		}
-		baseAmount = amount.Mul(inst.ContractMultiplier)
-	default:
-		return nil, ErrInvalidRequest
-	}
-	baseAmount = baseAmount.Truncate(18)
-	if !baseAmount.IsPositive() ||
-		(inst.MinVolume.IsPositive() && baseAmount.LessThan(inst.MinVolume)) ||
-		(inst.MaxVolume.IsPositive() && baseAmount.GreaterThan(inst.MaxVolume)) {
-		return nil, ErrInvalidRequest
-	}
-
-	quoteAmount := baseAmount.Mul(price).Truncate(18)
-	margin := quoteAmount.DivRound(leverage, 18).Truncate(18)
-	if !margin.IsPositive() {
-		return nil, ErrInvalidRequest
-	}
-
-	now := time.Now().UnixMilli()
-	order := &entity.Order{
-		OrderID:            uuid.New().String(),
-		MemberID:           memberID,
-		ClientID:           req.ClientID,
-		Symbol:             req.Symbol,
-		InstrumentType:     inst.Type,
-		OrderSide:          req.OrderSide,
-		OrderType:          req.OrderType,
-		PositionSide:       req.PositionSide,
-		PositionMarginMode: req.PositionMarginMode,
-		Price:              price,
-		BaseAmount:         baseAmount,
-		QuoteAmount:        quoteAmount,
-		RemainAmount:       baseAmount,
-		Margin:             margin,
-		Leverage:           leverage,
-		Status:             constant.OrderStatusNew,
-		IsSimulation:       req.IsSim,
-		CreatedAt:          now,
-		UpdatedAt:          now,
-	}
-
-	if err := s.db.Transaction(func(tx *gorm.DB) error {
-		acc, err := account.LockAccount(tx, memberID, inst.QuoteAsset, req.IsSim)
-		if err != nil {
-			return err
-		}
-		order.AccountID = acc.ID
-		if _, err := account.Freeze(tx, memberID, inst.QuoteAsset, req.IsSim, margin); err != nil {
-			return err
-		}
-		return tx.Create(order).Error
-	}); err != nil {
-		return nil, err
-	}
-
-	if err := s.publish(constant.TopicPlaceOrder, order); err != nil {
-		return nil, err
-	}
-	return order, nil
-}
-
-// CancelOrder 撤销未成交/部分成交订单，按剩余冻结额度解冻。
-func (s *Service) CancelOrder(memberID int64, orderID string) error {
-	var order entity.Order
-	if err := s.db.Where("order_id = ? AND member_id = ?", orderID, memberID).First(&order).Error; err != nil {
-		return err
-	}
-	if order.Status != constant.OrderStatusNew && order.Status != constant.OrderStatusPartial {
-		return ErrInvalidRequest
-	}
-	if order.IsSimulation && order.InstrumentType == constant.InstrumentTypeSpot {
-		return s.CancelSimulation(memberID, orderID)
-	}
-	var inst entity.Instrument
-	if err := s.db.Where("symbol = ?", order.Symbol).First(&inst).Error; err != nil {
-		return err
-	}
-
-	asset := inst.QuoteAsset
-	amount := decimal.Zero
-	switch order.InstrumentType {
-	case constant.InstrumentTypePerpetual:
-		used := decimal.Zero
-		if order.Leverage.IsPositive() {
-			used = order.Turnover.Div(order.Leverage)
-		}
-		amount = order.Margin.Sub(used)
-	case constant.InstrumentTypeSpot:
-		if order.OrderSide == constant.OrderSideBuy {
-			amount = order.QuoteAmount.Sub(order.Turnover)
-		} else {
-			asset = inst.BaseAsset
-			amount = order.RemainAmount
-		}
-	default:
-		return ErrInvalidRequest
-	}
-	if amount.IsNegative() {
-		amount = decimal.Zero
-	}
-
-	if err := s.publish(constant.TopicCancelOrder, &order); err != nil {
-		return err
-	}
-
-	now := time.Now().UnixMilli()
-	return s.db.Transaction(func(tx *gorm.DB) error {
-		res := tx.Model(&entity.Order{}).
-			Where("order_id = ? AND member_id = ? AND status IN ?", order.OrderID, memberID,
-				[]string{constant.OrderStatusNew, constant.OrderStatusPartial}).
-			Updates(map[string]interface{}{
-				"status":       constant.OrderStatusCancelled,
-				"updated_at":   now,
-				"cancelled_at": now,
-			})
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			return ErrInvalidRequest
-		}
-		if amount.IsPositive() {
-			if _, err := account.Unfreeze(tx, memberID, asset, order.IsSimulation, amount); err != nil {
+		for _, id := range ids {
+			if err := enqueue(tx, id, constant.TopicCancelOrder); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-}
-
-// ListOpen symbol is optional
-func (s *Service) ListOpen(memberID int64, symbol string) ([]entity.Order, error) {
-	var orders []entity.Order
-	query := s.orders(memberID).Where("status in ?", []string{constant.OrderStatusNew, constant.OrderStatusPartial})
-	if symbol != "" {
-		query = query.Where("symbol = ?", symbol)
-	}
-	if err := query.Order("created_at desc").Find(&orders).Error; err != nil {
-		return nil, err
-	}
-	return orders, nil
-}
-
-func (s *Service) ListCancelled(memberID int64, symbol string) ([]entity.Order, error) {
-	var orders []entity.Order
-	query := s.orders(memberID).Where("status = ?", constant.OrderStatusCancelled)
-	if symbol != "" {
-		query = query.Where("symbol = ?", symbol)
-	}
-	if err := query.Order("created_at desc").Find(&orders).Error; err != nil {
-		return nil, err
-	}
-	return orders, nil
-}
-
-// ListHistory orders, counts, error
-func (s *Service) ListHistory(visitorID int64, memberID int64, symbol string, page int, size int) ([]entity.Order, int64, error) {
-	var orders []entity.Order
-	var total int64
-	if visitorID != memberID {
-		return nil, 0, ErrInvalidRequest
-	}
-	query := s.orders(memberID)
-	if symbol != "" {
-		query = query.Where("symbol = ?", symbol)
-	}
-	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	if err := query.Order("created_at desc").Offset((page - 1) * size).Limit(size).Find(&orders).Error; err != nil {
-		return nil, 0, err
-	}
-	return orders, total, nil
-}
-
-// publish place_order or cancel_order to kafka
-func (s *Service) publish(topic string, order *entity.Order) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return s.bus.Publish(ctx, topic, order.Symbol, order)
+	return ids, err
 }

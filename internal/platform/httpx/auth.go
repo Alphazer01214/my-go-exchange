@@ -1,11 +1,17 @@
 package httpx
 
-import "github.com/gin-gonic/gin"
+import (
+	"strings"
 
-func GetToken(c *gin.Context) string{
-	header := c.Request.Header.Get("Authorization")
-	if len(header) > 7 && header[:7] == "Bearer " {
-		return header[7:]
+	"my-go-exchange/internal/constant"
+
+	"github.com/gin-gonic/gin"
+)
+
+func GetToken(c *gin.Context) string {
+	token, ok := strings.CutPrefix(c.GetHeader(constant.AuthorizationHeader), constant.BearerPrefix)
+	if !ok {
+		return ""
 	}
-	return ""
+	return token
 }

@@ -2,6 +2,7 @@ package account
 
 import (
 	"fmt"
+
 	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
 	"my-go-exchange/internal/platform/config"
@@ -25,78 +26,6 @@ func NewService(db *gorm.DB, cfg *config.Config, bus *mq.Bus) *Service {
 		cfg: cfg,
 		bus: bus,
 	}
-}
-
-// Getters
-
-func (s *Service) GetAccounts(memberID int64, isSim bool) ([]entity.Account, int64, error) {
-	var accounts []entity.Account
-	var total int64
-	q := s.db.Model(&entity.Account{}).Where("member_id = ? and is_simulation = ?", memberID, isSim)
-	if isSim {
-		q = q.Where("type = ?", constant.InstrumentTypeSpot)
-	}
-	if err := q.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	if err := q.Order("asset desc").Find(&accounts).Error; err != nil {
-		return nil, 0, err
-	}
-	return accounts, total, nil
-}
-
-func (s *Service) GetAccount(memberID int64, asset string, isSim bool) (*entity.Account, error) {
-	var account entity.Account
-	q := s.db.Where("member_id = ? AND asset = ? AND is_simulation = ?", memberID, asset, isSim)
-	if isSim {
-		q = q.Where("type = ?", constant.InstrumentTypeSpot)
-	}
-	if err := q.First(&account).Error; err != nil {
-		return nil, err
-	}
-	return &account, nil
-}
-
-func (s *Service) GetTransactions(memberID int64, symbol string, isSim bool, page int, size int) ([]entity.Transaction, int64, error) {
-	var txs []entity.Transaction
-	var total int64
-	accountIDs := s.db.Model(&entity.Account{}).Select("id").
-		Where("member_id = ? and is_simulation = ?", memberID, isSim)
-	if isSim {
-		accountIDs = accountIDs.Where("type = ?", constant.InstrumentTypeSpot)
-	}
-	q := s.db.Model(&entity.Transaction{}).Where("member_id = ?", memberID).
-		Where("account_id in (?)", accountIDs)
-	if symbol != "" {
-		q = q.Where("asset = ?", symbol)
-	}
-	if err := q.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	if err := q.Order("created_at desc").Offset((page - 1) * size).Limit(size).Find(&txs).Error; err != nil {
-		return nil, 0, err
-	}
-	return txs, total, nil
-
-}
-
-func (s *Service) GetWithdrawals(memberID int64, symbol string, isSim bool, page int, size int) ([]entity.Withdrawal, int64, error) {
-	var withdrawals []entity.Withdrawal
-	var total int64
-	accountIDs := s.db.Model(&entity.Account{}).Select("id").
-		Where("member_id = ? and is_simulation = ?", memberID, isSim)
-	q := s.db.Model(&entity.Withdrawal{}).Where("member_id = ?", memberID).
-		Where("account_id in (?)", accountIDs)
-	if symbol != "" {
-		q = q.Where("asset = ?", symbol)
-	}
-	if err := q.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	if err := q.Order("created_at desc").Offset((page - 1) * size).Limit(size).Find(&withdrawals).Error; err != nil {
-		return nil, 0, err
-	}
-	return withdrawals, total, nil
 }
 
 func (s *Service) CreateAccount(memberID int64, asset string, isSim bool) (*entity.Account, error) {
@@ -136,7 +65,7 @@ func (s *Service) Deposit(memberID int64, req DepositReq) error {
 		if err != nil {
 			return err
 		}
-		return Record(tx, acc, constant.TxTypeDeposit, amount, decimal.Zero, acc.Balance, "success")
+		return Record(tx, acc, constant.TxTypeDeposit, amount, decimal.Zero, acc.Balance, constant.TxStatusSuccess)
 	})
 }
 
@@ -157,7 +86,7 @@ func (s *Service) Withdraw(memberID int64, req WithdrawReq) error {
 		if err != nil {
 			return err
 		}
-		return Record(tx, acc, constant.TxTypeWithdraw, amount, decimal.Zero, acc.Balance, "success")
+		return Record(tx, acc, constant.TxTypeWithdraw, amount, decimal.Zero, acc.Balance, constant.TxStatusSuccess)
 	})
 }
 
@@ -227,7 +156,7 @@ func (s *Service) WithdrawChain(memberID int64, req WithdrawReq) error {
 		if err != nil {
 			return err
 		}
-		if err := Record(tx, acc, constant.TxTypeWithdraw, amount, fee, acc.Balance, "success"); err != nil {
+		if err := Record(tx, acc, constant.TxTypeWithdraw, amount, fee, acc.Balance, constant.TxStatusSuccess); err != nil {
 			return err
 		}
 		return tx.Model(&withdrawal).Updates(map[string]interface{}{

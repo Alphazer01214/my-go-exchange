@@ -2,24 +2,17 @@ package social
 
 import (
 	"fmt"
-	"gorm.io/gorm"
-	"my-go-exchange/internal/entity"
 	"strings"
+
+	"my-go-exchange/internal/constant"
+	"my-go-exchange/internal/entity"
+
+	"gorm.io/gorm"
 )
 
-type CommentReq struct {
-	PostID   int64  `json:"post_id"`
-	RootID   int64  `json:"root_id"`
-	ParentID int64  `json:"parent_id"`
-	ReplyTo  int64  `json:"reply_to"`
-	Content  string `json:"content"`
-	IP       string `json:"-"`
-	IsRoot   bool   `json:"is_root"`
-}
-
 func (s *Service) Comment(id int64, req CommentReq) (entity.Comment, error) {
-	c := entity.Comment{MemberID: id, PostID: req.PostID, RootID: -1, ParentID: -1, Content: strings.TrimSpace(req.Content), IP: req.IP, Status: "public"}
-	if !validText(c.Content, 2000) || req.PostID <= 0 || req.ParentID < -1 || req.RootID < -1 {
+	c := entity.Comment{MemberID: id, PostID: req.PostID, RootID: -1, ParentID: -1, Content: strings.TrimSpace(req.Content), IP: req.IP, Status: constant.SocialStatusPublic}
+	if !validText(c.Content, constant.CommentLimit) || req.PostID <= 0 || req.ParentID < -1 || req.RootID < -1 {
 		return entity.Comment{}, errInvalid
 	}
 	parentID := req.ParentID
@@ -37,7 +30,7 @@ func (s *Service) Comment(id int64, req CommentReq) (entity.Comment, error) {
 		to := post.MemberID
 		if parentID > 0 {
 			var parent entity.Comment
-			if err := tx.Where("post_id = ? AND status = 'public'", c.PostID).First(&parent, parentID).Error; err != nil {
+			if err := tx.Where("post_id = ? AND status = ?", c.PostID, constant.SocialStatusPublic).First(&parent, parentID).Error; err != nil {
 				return err
 			}
 			c.RootID = parent.RootID
@@ -50,7 +43,7 @@ func (s *Service) Comment(id int64, req CommentReq) (entity.Comment, error) {
 			c.ParentID = parent.ID
 			c.ReplyTo = parent.MemberID
 			to = parent.MemberID
-			res := tx.Model(&entity.Comment{}).Where("id = ? AND post_id = ? AND root_id = -1 AND status = 'public'", c.RootID, c.PostID).UpdateColumn("reply_count", gorm.Expr("reply_count + 1"))
+			res := tx.Model(&entity.Comment{}).Where("id = ? AND post_id = ? AND root_id = -1 AND status = ?", c.RootID, c.PostID, constant.SocialStatusPublic).UpdateColumn("reply_count", gorm.Expr("reply_count + 1"))
 			if res.Error != nil {
 				return res.Error
 			}
@@ -70,7 +63,7 @@ func (s *Service) Comment(id int64, req CommentReq) (entity.Comment, error) {
 }
 
 func publicComments(db *gorm.DB) *gorm.DB {
-	return db.Model(&entity.Comment{}).Where("status = 'public' AND post_id IN (?)", publicPosts(db).Select("id"))
+	return db.Model(&entity.Comment{}).Where("status = ? AND post_id IN (?)", constant.SocialStatusPublic, publicPosts(db).Select("id"))
 }
 
 func (s *Service) GetPostCommentsByTime(postID int64, page, size int) ([]entity.Comment, error) {

@@ -1,19 +1,20 @@
 package social
 
 import (
-	"gorm.io/gorm"
-	"my-go-exchange/internal/entity"
 	"strings"
+
+	"my-go-exchange/internal/constant"
+	"my-go-exchange/internal/entity"
+
+	"gorm.io/gorm"
 )
 
-
-
 func (s *Service) Post(id int64, req PostReq) (entity.Post, error) {
-	if !validText(req.Title, 100) || !validText(req.Symbol, 10) || !validText(req.Content, 100000) {
+	if !validText(req.Title, constant.PostTitleLimit) || !validText(req.Symbol, constant.PostSymbolLimit) || !validText(req.Content, constant.PostContentLimit) {
 		return entity.Post{}, errInvalid
 	}
-	p := entity.Post{MemberID: id, Title: strings.TrimSpace(req.Title), Symbol: strings.TrimSpace(req.Symbol), Content: strings.TrimSpace(req.Content), IP: req.IP, Status: "public", Visibility: req.Visibility}
-	if !validText(p.Title, 200) || !validText(p.Content, 20000) || (p.Symbol != "" && !validText(p.Symbol, 32)) {
+	p := entity.Post{MemberID: id, Title: strings.TrimSpace(req.Title), Symbol: strings.TrimSpace(req.Symbol), Content: strings.TrimSpace(req.Content), IP: req.IP, Status: constant.SocialStatusPublic, Visibility: req.Visibility}
+	if !validText(p.Title, constant.StoredTitleLimit) || !validText(p.Content, constant.StoredContentLimit) || (p.Symbol != "" && !validText(p.Symbol, constant.StoredSymbolLimit)) {
 		return entity.Post{}, errInvalid
 	}
 	err := s.write(id, func(tx *gorm.DB) error { return tx.Create(&p).Error })
@@ -21,7 +22,7 @@ func (s *Service) Post(id int64, req PostReq) (entity.Post, error) {
 }
 
 func publicPosts(db *gorm.DB) *gorm.DB {
-	return db.Model(&entity.Post{}).Where("post.status = ?", "public")
+	return db.Model(&entity.Post{}).Where("post.status = ?", constant.SocialStatusPublic)
 }
 
 func (s *Service) Posts(symbol string, page, size int) ([]entity.Post, error) {
@@ -39,7 +40,7 @@ func (s *Service) Favorites(id int64, page, size int) ([]entity.Post, error) {
 
 func (s *Service) GetPost(id int64) (entity.Post, error) {
 	var p entity.Post
-	res := s.db.Raw("UPDATE social.post SET view_count = view_count + 1 WHERE id = ? AND status = 'public' RETURNING *", id).Scan(&p)
+	res := s.db.Raw("UPDATE social.post SET view_count = view_count + 1 WHERE id = ? AND status = ? RETURNING *", id, constant.SocialStatusPublic).Scan(&p)
 	if res.Error == nil && res.RowsAffected == 0 {
 		return p, gorm.ErrRecordNotFound
 	}
@@ -47,7 +48,7 @@ func (s *Service) GetPost(id int64) (entity.Post, error) {
 }
 
 func (s *Service) UpdatePost(id int64, req UpdatePostReq) (entity.Post, error) {
-	if !validText(req.Title, 100) || !validText(req.Content, 100000) {
+	if !validText(req.Title, constant.PostTitleLimit) || !validText(req.Content, constant.PostContentLimit) {
 		return entity.Post{}, errInvalid
 	}
 	var p entity.Post

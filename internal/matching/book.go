@@ -2,9 +2,11 @@ package matching
 
 import (
 	"container/list"
+	"time"
+
 	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
-	"time"
+	"my-go-exchange/internal/position"
 
 	"github.com/google/btree"
 	"github.com/google/uuid"
@@ -32,32 +34,48 @@ type OrderBook struct {
 	marketBids *list.List
 	index      map[string]*entry
 
-	seq int64
+	finished map[string]struct{}
+	seq      int64
 }
 
 func NewOrderBook(inst *entity.Instrument) *OrderBook {
 	return &OrderBook{
 		Inst: inst,
-		asks: btree.NewG[*level](32, func(a *level, b *level) bool {
+		asks: btree.NewG[*level](constant.OrderBookDegree, func(a *level, b *level) bool {
 			return a.price.LessThan(b.price)
 		}),
-		bids: btree.NewG[*level](32, func(a *level, b *level) bool {
+		bids: btree.NewG[*level](constant.OrderBookDegree, func(a *level, b *level) bool {
 			return a.price.GreaterThan(b.price)
 		}),
 		index:      make(map[string]*entry),
+		finished:   make(map[string]struct{}),
 		marketAsks: list.New(),
 		marketBids: list.New(),
 		seq:        0,
 	}
 }
 
+func (ob *OrderBook) seen(id string) bool {
+	_, done := ob.finished[id]
+	return done || ob.index[id] != nil
+}
+
+func (ob *OrderBook) acceptable(o *entity.Order) bool {
+	return o != nil && o.OrderID != "" && !ob.seen(o.OrderID) && !o.IsSimulation && o.CancelRemainAmount == nil &&
+		o.Symbol == ob.Inst.Symbol && o.InstrumentType == ob.Inst.Type &&
+		(o.Status == constant.OrderStatusNew || o.Status == constant.OrderStatusPartial) &&
+		(o.OrderSide == constant.OrderSideBuy || o.OrderSide == constant.OrderSideSell) &&
+		o.RemainAmount.IsPositive() && (o.OrderType == constant.OrderTypeLimit && o.Price.IsPositive() ||
+		o.InstrumentType == constant.InstrumentTypePerpetual && o.OrderType == constant.OrderTypeLiquidation && position.IsReduce(o) && o.Price.IsPositive())
+}
+
 // Rest order, no matching
 func (ob *OrderBook) Rest(order *entity.Order) {
 	// 市价单不挂簿
-	if order.OrderType == constant.OrderTypeMarket {
+	if order == nil || order.OrderType != constant.OrderTypeLimit {
 		return
 	}
-	if exist := ob.index[order.OrderID]; exist != nil {
+	if !ob.acceptable(order) {
 		return
 	}
 	ent := &entry{
@@ -69,6 +87,9 @@ func (ob *OrderBook) Rest(order *entity.Order) {
 // Submit order
 // return trade events, filled orders and cancelled orders
 func (ob *OrderBook) Submit(order *entity.Order) ([]*entity.TradeEvent, []*entity.Order, []*entity.Order) {
+	if !ob.acceptable(order) {
+		return nil, nil, nil
+	}
 	ent := &entry{
 		order:  order,
 		market: order.OrderType == constant.OrderTypeMarket,
@@ -76,11 +97,11 @@ func (ob *OrderBook) Submit(order *entity.Order) ([]*entity.TradeEvent, []*entit
 	var trades []*entity.TradeEvent
 	var filled []*entity.Order
 	var cancelled []*entity.Order
-	trades, filled = ob.match(ent, trades, filled)
+	var selfTrade bool
+	trades, filled, selfTrade = ob.match(ent, trades, filled)
 
 	if order.RemainAmount.IsPositive() {
-		if ent.market {
-			// 市价单 IOC，剩余量直接撤销
+		if ent.market || selfTrade || order.OrderType == constant.OrderTypeLiquidation {
 			cancelled = append(cancelled, order)
 		} else {
 			ob.limit(ent)
@@ -88,10 +109,16 @@ func (ob *OrderBook) Submit(order *entity.Order) ([]*entity.TradeEvent, []*entit
 	} else {
 		filled = append(filled, order)
 	}
+	for _, o := range filled {
+		ob.finished[o.OrderID] = struct{}{}
+	}
+	for _, o := range cancelled {
+		ob.finished[o.OrderID] = struct{}{}
+	}
 	return trades, filled, cancelled
 }
 
-func (ob *OrderBook) match(takerEnt *entry, trades []*entity.TradeEvent, filled []*entity.Order) ([]*entity.TradeEvent, []*entity.Order) {
+func (ob *OrderBook) match(takerEnt *entry, trades []*entity.TradeEvent, filled []*entity.Order) ([]*entity.TradeEvent, []*entity.Order, bool) {
 	var opposite *btree.BTreeG[*level] // opp
 	taker := takerEnt.order
 	if taker.OrderSide == constant.OrderSideBuy {
@@ -133,6 +160,13 @@ func (ob *OrderBook) match(takerEnt *entry, trades []*entity.TradeEvent, filled 
 			if taker.RemainAmount.LessThanOrEqual(decimal.Zero) {
 				break
 			}
+			// Cancel only the incoming remainder; earlier fills and FIFO are preserved.
+			if ob.Inst.Type == constant.InstrumentTypePerpetual && taker.OrderSide == constant.OrderSideSell && !position.IsReduce(taker) && lv.price.GreaterThan(position.MaxExecution(taker)) {
+				return trades, filled, true
+			}
+			if maker.MemberID == taker.MemberID {
+				return trades, filled, true
+			}
 			amount := decimal.Min(taker.RemainAmount, maker.RemainAmount)
 			trades = append(trades, ob.execute(takerEnt, makerEnt, lv.price, amount))
 			if maker.RemainAmount.LessThanOrEqual(decimal.Zero) {
@@ -145,7 +179,7 @@ func (ob *OrderBook) match(takerEnt *entry, trades []*entity.TradeEvent, filled 
 			opposite.Delete(lv)
 		}
 	}
-	return trades, filled
+	return trades, filled, false
 }
 
 func (ob *OrderBook) execute(takerEnt *entry, makerEnt *entry, price decimal.Decimal, amount decimal.Decimal) *entity.TradeEvent {
@@ -163,7 +197,7 @@ func (ob *OrderBook) execute(takerEnt *entry, makerEnt *entry, price decimal.Dec
 		Symbol:       ob.Inst.Symbol,
 		TakerOrderID: taker.OrderID,
 		MakerOrderID: maker.OrderID,
-		Turnover:     price.Mul(amount),
+		Turnover:     price.Mul(amount).Round(constant.DecimalScale),
 		CreatedAt:    time.Now().UnixMilli(),
 	}
 	if taker.OrderSide == constant.OrderSideBuy {
@@ -182,6 +216,7 @@ func (ob *OrderBook) Cancel(orderID string) *entity.Order {
 		return nil
 	}
 	ob.remove(e)
+	ob.finished[orderID] = struct{}{}
 	return e.order
 }
 
@@ -248,7 +283,7 @@ func (ob *OrderBook) askPlate(n int) *entity.Plate {
 	tree := ob.asks
 	plate := &entity.Plate{
 		Symbol:    ob.Inst.Symbol,
-		Side: "ask",
+		Side:      constant.PlateSideAsk,
 		Items:     make([]entity.PlateItem, 0, n),
 		Timestamp: time.Now().UnixMilli(),
 	}
@@ -275,7 +310,7 @@ func (ob *OrderBook) bidPlate(n int) *entity.Plate {
 	tree := ob.bids
 	plate := &entity.Plate{
 		Symbol:    ob.Inst.Symbol,
-		Side: "bid",
+		Side:      constant.PlateSideBid,
 		Items:     make([]entity.PlateItem, 0, n),
 		Timestamp: time.Now().UnixMilli(),
 	}

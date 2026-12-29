@@ -32,3 +32,9 @@ jwt:
 
 simulation:
   initial_usdt: "100000"
+
+# Internal markets for isolated integration. Opt in with EXCHANGE_INTERNAL_TRADING=1.
+exchange:
+  symbols: ["ETH/USDT", "SOL/USDT", "BTCUSDT"]
+  indexes:
+    BTCUSDT: "BTC/USDT"

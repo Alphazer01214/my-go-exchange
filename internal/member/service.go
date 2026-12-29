@@ -2,11 +2,13 @@ package member
 
 import (
 	"context"
+	"strings"
+	"time"
+
+	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
 	"my-go-exchange/internal/platform/auth"
 	"my-go-exchange/internal/platform/config"
-	"strings"
-	"time"
 
 	"gorm.io/gorm"
 )
@@ -30,13 +32,13 @@ func (s *Service) Start(ctx context.Context) error {
 func (s *Service) Register(req RegisterReq) (member *entity.Member, token string, err error) {
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	username := strings.ToLower(strings.TrimSpace(req.Username))
-	if username == "" || len(username) > 64 || strings.Contains(username, "@") || len(email) > 128 || len(req.Password) > 72 {
+	if username == "" || len(username) > constant.MaxUsernameBytes || strings.Contains(username, "@") || len(email) > constant.MaxEmailBytes || len(req.Password) > constant.MaxPasswordBytes {
 		return nil, "", ErrInvalidRegistration
 	}
 	password := req.Password
 
 	// validate
-	if len(password) < 6 {
+	if len(password) < constant.MinPasswordBytes {
 		return nil, "", ErrPasswordTooShort
 	}
 	local, domain, ok := strings.Cut(email, "@")
@@ -80,7 +82,7 @@ func (s *Service) Register(req RegisterReq) (member *entity.Member, token string
 	}); err != nil {
 		return nil, "", err
 	}
-	token, err = auth.GenerateToken(s.cfg.JWTConfig.Secret, member.ID, auth.RoleUser, time.Millisecond*time.Duration(s.cfg.JWTConfig.Expiration.AccessMs))
+	token, err = auth.GenerateToken(s.cfg.JWTConfig.Secret, member.ID, constant.RoleUser, time.Millisecond*time.Duration(s.cfg.JWTConfig.Expiration.AccessMs))
 	if err != nil {
 		return nil, "", err
 	}
@@ -101,7 +103,7 @@ func (s *Service) Login(req LoginReq, ip string, userAgent string) (member *enti
 		return nil, "", ErrInvalidLogin
 	}
 
-	token, err = auth.GenerateToken(s.cfg.JWTConfig.Secret, member.ID, auth.RoleUser, time.Millisecond*time.Duration(s.cfg.JWTConfig.Expiration.AccessMs))
+	token, err = auth.GenerateToken(s.cfg.JWTConfig.Secret, member.ID, constant.RoleUser, time.Millisecond*time.Duration(s.cfg.JWTConfig.Expiration.AccessMs))
 	if err != nil {
 		return nil, "", err
 	}
@@ -125,4 +127,10 @@ func (s *Service) loginLog(memberID int64, ip string, userAgent string) error {
 		}
 		return nil
 	})
+}
+
+func (s *Service) GetMember(memberID int64) (*entity.Member, error) {
+	var member entity.Member
+	err := s.db.First(&member, memberID).Error
+	return &member, err
 }

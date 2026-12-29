@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { CHART_PERIODS, CHART } from './constant/display'
 import { onMounted, onUnmounted, ref, watch, computed } from 'vue'
 import {
   createChart,
@@ -10,9 +11,9 @@ import {
 import { ChartCandlestick, Maximize2, Minimize2 } from '@lucide/vue'
 import { aggregate, type Bar } from './market'
 import { fmt } from './api'
-const props = defineProps<{ bars: Bar[] }>()
+const props = defineProps<{ bars: Bar[]; base: string }>()
 const host = ref<HTMLElement>(),
-  period = ref(1),
+  period = ref<number>(CHART_PERIODS[0]),
   expanded = ref(false),
   hover = ref<number>()
 const series = computed(() => aggregate(props.bars, period.value))
@@ -25,20 +26,27 @@ const escape = (event: KeyboardEvent) => {
 let chart: ReturnType<typeof createChart> | undefined
 onMounted(() => {
   window.addEventListener('keydown', escape)
-  const grid = { color: '#20242b' }
+  const grid = { color: CHART.grid }
   chart = createChart(host.value!, {
     autoSize: true,
     layout: {
-      background: { type: ColorType.Solid, color: '#12151b' },
-      textColor: '#8e99ab',
-      fontSize: 11,
+      background: { type: ColorType.Solid, color: CHART.background },
+      textColor: CHART.text,
+      fontSize: CHART.fontSize,
     },
     grid: { vertLines: grid, horzLines: grid },
-    timeScale: { timeVisible: true, secondsVisible: false, borderVisible: false, rightOffset: 4 },
-    rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.26 } },
+    timeScale: {
+      timeVisible: true,
+      secondsVisible: false,
+      borderVisible: false,
+      rightOffset: CHART.rightOffset,
+    },
+    rightPriceScale: {
+      borderVisible: false,
+      scaleMargins: CHART.priceMargins,
+    },
   })
-  const upColor = '#22d3a0',
-    downColor = '#fa6079'
+  const { up: upColor, down: downColor } = CHART
   const candles = chart.addSeries(CandlestickSeries, {
     upColor,
     downColor,
@@ -52,7 +60,7 @@ onMounted(() => {
     priceLineVisible: false,
     lastValueVisible: false,
   })
-  volume.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } })
+  volume.priceScale().applyOptions({ scaleMargins: CHART.volumeMargins })
   chart.subscribeCrosshairMove(
     (e) => (hover.value = typeof e.time === 'number' ? e.time * 1000 : undefined),
   )
@@ -60,19 +68,23 @@ onMounted(() => {
   watch(
     series,
     (rows) => {
-      const points = rows.map((b) => ({ ...b, time: (b.open_at / 1000) as UTCTimestamp }))
+      const points = rows.map((b) => ({
+        ...b,
+        time: (b.open_at / 1000) as UTCTimestamp,
+      }))
       candles.setData(points)
       volume.setData(
         points.map((b) => ({
           time: b.time,
           value: b.volume,
-          color: (b.close >= b.open ? upColor : downColor) + '70',
+          color: (b.close >= b.open ? upColor : downColor) + CHART.volumeOpacity,
         })),
       )
       if (rows.length && previous !== period.value) {
-        chart
-          ?.timeScale()
-          .setVisibleLogicalRange({ from: Math.max(0, rows.length - 88), to: rows.length + 3 })
+        chart?.timeScale().setVisibleLogicalRange({
+          from: Math.min(rows.length - CHART.minBars, Math.max(0, rows.length - CHART.visibleBars)),
+          to: rows.length + CHART.rightOffset,
+        })
         previous = period.value
       }
     },
@@ -89,7 +101,7 @@ onUnmounted(() => {
     <div class="tabs">
       <ChartCandlestick :size="18" /><strong>走势</strong
       ><button
-        v-for="p in [1, 3, 5, 15]"
+        v-for="p in CHART_PERIODS"
         :key="p"
         :class="{ active: p === period }"
         @click="period = p"
@@ -101,7 +113,7 @@ onUnmounted(() => {
     </div>
     <div class="legend" v-if="bar">
       开 {{ fmt(bar.open) }}　高 {{ fmt(bar.high) }}　低 {{ fmt(bar.low) }}　收
-      {{ fmt(bar.close) }}　量 {{ fmt(bar.volume) }} BTC
+      {{ fmt(bar.close) }}　量 {{ fmt(bar.volume) }} {{ base }}
     </div>
     <div ref="host" class="canvas"></div>
     <div v-if="!bar" class="overlay">暂无 K 线数据</div>

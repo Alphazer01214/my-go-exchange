@@ -4,6 +4,8 @@ import (
 	"errors"
 	"time"
 
+	"my-go-exchange/internal/constant"
+
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -12,11 +14,6 @@ type Claim struct {
 	Role    string `json:"role"`
 	jwt.RegisteredClaims
 }
-
-const (
-	RoleAdmin = "admin"
-	RoleUser  = "user"
-)
 
 func GenerateToken(secret string, subject int64, role string, ttl time.Duration) (string, error) {
 	now := time.Now()
@@ -39,7 +36,7 @@ func ParseToken(token string, secret string) (*Claim, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !tkn.Valid || secret == "" || claim.Subject <= 0 || (claim.Role != RoleAdmin && claim.Role != RoleUser) {
+	if !tkn.Valid || secret == "" || claim.Subject <= 0 || (claim.Role != constant.RoleAdmin && claim.Role != constant.RoleUser) {
 		return nil, errors.New("invalid token")
 	}
 	return claim, nil

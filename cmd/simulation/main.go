@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 
+	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/platform/config"
 	"my-go-exchange/internal/platform/mq"
 	"my-go-exchange/internal/simulation"
@@ -13,7 +14,7 @@ import (
 )
 
 func main() {
-	cfg := config.Load("simulation", "6008")
+	cfg := config.Load(constant.ServiceSimulation, constant.PortSimulation)
 	if len(cfg.KafkaConfig.Brokers) == 0 {
 		log.Fatal("missing kafka.brokers")
 	}

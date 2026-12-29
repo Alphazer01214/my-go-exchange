@@ -2,6 +2,8 @@ package main
 
 import (
 	"log"
+
+	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/platform/app"
 	"my-go-exchange/internal/platform/config"
 	"my-go-exchange/internal/platform/database"
@@ -9,7 +11,7 @@ import (
 )
 
 func main() {
-	cfg := config.Load("social", "6006")
+	cfg := config.Load(constant.ServiceSocial, constant.PortSocial)
 	if cfg.JWTConfig.Secret == "" {
 		log.Fatal("missing jwt.secret")
 	}

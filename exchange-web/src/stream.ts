@@ -1,3 +1,4 @@
+import { API_BASE, TIMEOUT_MS, POLL_MS, WS_OP, WS_PREFIX } from './constant/api'
 import { ref, shallowRef, watch, onScopeDispose, inject, provide, type InjectionKey } from 'vue'
 import { session, loadProfile } from './api'
 
@@ -13,9 +14,16 @@ export interface Order {
   updated_at: number
   base_amount: string
   remain_amount: string
+  order_type: string
+  position_side?: string
   fee: string
 }
-type Feed = { topics: string[]; receive: (topic: string, value: unknown) => void }
+type Feed = {
+  symbol?: string
+  isSim?: boolean
+  topics: string[]
+  receive: (topic: string, value: unknown) => void
+}
 const streamKey: InjectionKey<ReturnType<typeof useStream>> = Symbol('orders')
 
 export function useStream(feed?: Feed) {
@@ -38,14 +46,18 @@ export function useStream(feed?: Feed) {
   }
   function reconnect() {
     close()
-    retry = window.setTimeout(connect, Math.min(30000, 1000 * 2 ** attempt++) + Math.random() * 300)
+    retry = window.setTimeout(
+      connect,
+      Math.min(TIMEOUT_MS.reconnectMax, TIMEOUT_MS.reconnectBase * 2 ** attempt++) +
+        Math.random() * TIMEOUT_MS.reconnectJitter,
+    )
   }
   function connect() {
     close()
     const identity = session.value
     if (!identity && !feed) return
-    const privateTopic = identity ? 'order:' + identity.member.id : ''
-    const url = new URL('/api/v1/market/ws', location.href)
+    const privateTopic = identity ? WS_PREFIX.order + identity.member.id : ''
+    const url = new URL(API_BASE + 'market/ws', location.href)
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     let ws: WebSocket
     try {
@@ -60,8 +72,8 @@ export function useStream(feed?: Feed) {
     const send = (frame: object) => ws.send(JSON.stringify(frame))
     ws.onopen = () => {
       if (socket !== ws) return
-      if (feed) send({ op: 'subscribe', args: feed.topics })
-      if (identity) send({ op: 'auth', token: identity.token })
+      if (feed) send({ op: WS_OP.subscribe, args: feed.topics })
+      if (identity) send({ op: WS_OP.auth, token: identity.token })
     }
     ws.onclose = ws.onerror = () => {
       if (socket === ws) reconnect()
@@ -76,30 +88,33 @@ export function useStream(feed?: Feed) {
       }
       if (!msg) return
       lastMessage = Date.now()
-      if (msg.op === 'authenticated' && identity) send({ op: 'subscribe', args: [privateTopic] })
-      if (msg.op === 'unauthorized') {
+      if (msg.op === WS_OP.authenticated && identity)
+        send({ op: WS_OP.subscribe, args: [privateTopic] })
+      if (msg.op === WS_OP.unauthorized) {
         // The authenticated HTTP endpoint shares refresh rotation with other requests.
         reconnect()
         void loadProfile().catch(() => {})
         return
       }
-      if (msg.op === 'denied') {
+      if (msg.op === WS_OP.denied) {
         reconnect()
         return
       }
-      if (msg.op === 'subscribed' && Array.isArray(msg.args)) {
+      if (msg.op === WS_OP.subscribed && Array.isArray(msg.args)) {
         if (feed && feed.topics.every((t) => msg.args.includes(t))) live.value = true
         if (identity && msg.args.includes(privateTopic)) ordersLive.value = true
         if (ready()) attempt = 0
       }
       if (feed && feed.topics.includes(msg.topic) && msg.data) {
-        if (msg.topic.startsWith('ticker:')) lastQuote = Date.now()
+        if (msg.topic.startsWith(WS_PREFIX.ticker)) lastQuote = Date.now()
         feed.receive(msg.topic, msg.data)
       }
       if (
         ordersLive.value &&
         msg.topic === privateTopic &&
-        msg.data?.is_simulation === true &&
+        typeof msg.data?.is_simulation === 'boolean' &&
+        (!feed?.symbol ||
+          (msg.data.symbol === feed.symbol && msg.data.is_simulation === feed.isSim)) &&
         msg.data.member_id === identity?.member.id &&
         msg.data.order_id
       ) {
@@ -110,14 +125,14 @@ export function useStream(feed?: Feed) {
       if (socket !== ws) return
       if (
         !ready() ||
-        Date.now() - lastMessage > 25000 ||
-        (feed && Date.now() - lastQuote > 25000)
+        Date.now() - lastMessage > TIMEOUT_MS.silence ||
+        (feed && feed.isSim !== false && Date.now() - lastQuote > TIMEOUT_MS.silence)
       ) {
         reconnect()
         return
       }
-      if (ws.readyState === WebSocket.OPEN) send({ op: 'ping' })
-    }, 10000)
+      if (ws.readyState === WebSocket.OPEN) send({ op: WS_OP.ping })
+    }, TIMEOUT_MS.heartbeat)
   }
   function online() {
     if (!socket || socket.readyState !== WebSocket.OPEN) connect()
@@ -163,7 +178,7 @@ export function useOrderSync(
         () => {
           if (!document.hidden) load()
         },
-        connected ? 60000 : 4000,
+        connected ? POLL_MS.orders : POLL_MS.fallback,
       )
       cleanup(() => clearInterval(interval))
     },
@@ -178,7 +193,7 @@ export function useOrderSync(
         pending = window.setTimeout(() => {
           pending = 0
           load()
-        }, 180)
+        }, TIMEOUT_MS.orderSync)
     },
     { flush: 'sync' },
   )

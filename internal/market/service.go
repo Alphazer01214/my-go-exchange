@@ -4,25 +4,26 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
+
 	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
 	"my-go-exchange/internal/platform/config"
 	"my-go-exchange/internal/platform/mq"
 
 	"github.com/redis/go-redis/v9"
-	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
 	"gorm.io/gorm"
 )
 
 type Service struct {
-	db    *gorm.DB
-	cfg   *config.Config
-	mongo *mongo.Database
-	redis *redis.Client
-	bus   *mq.Bus
-	hub   *Hub
+	statsMu sync.Mutex
+	db      *gorm.DB
+	cfg     *config.Config
+	mongo   *mongo.Database
+	redis   *redis.Client
+	bus     *mq.Bus
+	hub     *Hub
 }
 
 func NewService(db *gorm.DB, cfg *config.Config, mongo *mongo.Database, redis *redis.Client, bus *mq.Bus, hub *Hub) *Service {
@@ -38,17 +39,17 @@ func NewService(db *gorm.DB, cfg *config.Config, mongo *mongo.Database, redis *r
 
 func (s *Service) Start(ctx context.Context) {
 	go s.subscribeEvents(ctx)
-	go s.bus.Consume(ctx, "market", constant.TopicTrade, s.handleTrades)
-	go s.bus.Consume(ctx, "market", constant.TopicPlate, s.handlePlate)
-	go s.bus.Consume(ctx, "market", constant.TopicExternalMarket, s.handleExternalMarket)
-	go s.bus.Consume(ctx, "market", constant.TopicPlaceOrder, s.handleOrderPlaced)
-	go s.bus.Consume(ctx, "market", constant.TopicFillOrder, s.handleOrderCompleted)
-	go s.bus.Consume(ctx, "market", constant.TopicSimulationOrder, s.handleOrderCompleted)
-	go s.bus.Consume(ctx, "market", constant.TopicCancelOrder, s.handleOrderCancelled)
+	go s.refreshMarkets(ctx)
+	go s.bus.Consume(ctx, constant.GroupMarket, constant.TopicTrade, s.handleTrades)
+	go s.bus.Consume(ctx, constant.GroupMarket, constant.TopicPlate, s.handlePlate)
+	go s.bus.Consume(ctx, constant.GroupMarket, constant.TopicExternalMarket, s.handleExternalMarket)
+	go s.bus.Consume(ctx, constant.GroupMarket, constant.TopicPlaceOrder, s.handleOrderPlaced)
+	go s.bus.Consume(ctx, constant.GroupMarket, constant.TopicFillOrder, s.handleOrderCompleted)
+	go s.bus.Consume(ctx, constant.GroupMarket, constant.TopicSimulationOrder, s.handleOrderCompleted)
 }
 
 func (s *Service) subscribeEvents(ctx context.Context) {
-	sub := s.redis.Subscribe(ctx, "market:event")
+	sub := s.redis.Subscribe(ctx, constant.MarketEventChannel)
 	defer sub.Close()
 	for msg := range sub.Channel() {
 		var event entity.MarketEvent
@@ -64,11 +65,41 @@ func (s *Service) subscribeEvents(ctx context.Context) {
 func (s *Service) handleTrades(ctx context.Context, _, value interface{}) error {
 	var trades []entity.TradeEvent
 	data := value.([]byte)
+	// Pre-migration engines wrote both individual and batched cancels to trade.
+	if len(data) > 0 && data[0] == '{' {
+		var old entity.Order
+		if json.Unmarshal(data, &old) == nil && old.Status == constant.OrderStatusCancelled && old.OrderID != "" {
+			return nil
+		}
+	}
 	if err := json.Unmarshal(data, &trades); err != nil {
 		return err
 	}
+	affected := make(map[string]map[int64]bool)
 	for _, trade := range trades {
-		s.processTrade(ctx, &trade)
+		if trade.TradeID == "" {
+			continue
+		}
+		if !s.cfg.Internal(trade.Symbol) {
+			continue
+		}
+		if err := s.processTrade(ctx, &trade); err != nil {
+			return err
+		}
+		if affected[trade.Symbol] == nil {
+			affected[trade.Symbol] = make(map[int64]bool)
+		}
+		affected[trade.Symbol][trade.CreatedAt/constant.MinuteMillis*constant.MinuteMillis] = true
+	}
+	for symbol, minutes := range affected {
+		for start := range minutes {
+			if err := s.updateKLine(ctx, symbol, start); err != nil {
+				return err
+			}
+		}
+		if _, err := s.updateTicker(ctx, symbol); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -76,19 +107,25 @@ func (s *Service) handleTrades(ctx context.Context, _, value interface{}) error 
 func (s *Service) handlePlate(ctx context.Context, _, value interface{}) error {
 	data := value.([]byte)
 	var plate entity.Plate
-	// items := make([]entity.PlateItem, 0)
+
 	if err := json.Unmarshal(data, &plate); err != nil {
 		return err
 	}
-	// set redis
-	if err := s.redis.HSet(ctx, "market:plate"+plate.Symbol, plate.Side, data).Err(); err != nil {
+	if !s.cfg.Internal(plate.Symbol) || (plate.Side != constant.PlateSideBid && plate.Side != constant.PlateSideAsk) {
+		return nil
+	}
+	var prev entity.Plate
+	if raw, err := s.redis.HGet(ctx, constant.PlateKeyPrefix+plate.Symbol, plate.Side).Bytes(); err == nil && json.Unmarshal(raw, &prev) == nil && prev.Timestamp > plate.Timestamp {
+		return nil
+	}
+	if err := s.redis.HSet(ctx, constant.PlateKeyPrefix+plate.Symbol, plate.Side, data).Err(); err != nil {
 		return err
 	}
-	ask, bid := s.getPlate(ctx, plate.Symbol)
+	ask, bid := s.readPlateSides(ctx, plate.Symbol)
 	// broadcast to websocket
-	s.publish(ctx, "plate:"+plate.Symbol, map[string]interface{}{
-		"ask": ask,
-		"bid": bid,
+	s.publish(ctx, constant.WSPlate+":"+plate.Symbol, map[string]interface{}{
+		constant.PlateSideAsk: ask,
+		constant.PlateSideBid: bid,
 	})
 	return nil
 }
@@ -98,154 +135,49 @@ func (s *Service) handleOrderPlaced(ctx context.Context, _, value interface{}) e
 	if err := json.Unmarshal(value.([]byte), &order); err != nil {
 		return err
 	}
-	if order.IsSimulation && order.MemberID > 0 {
-		s.publish(ctx, fmt.Sprintf("order:%d", order.MemberID), order)
+	if order.InstrumentType != constant.InstrumentTypeSpot && order.InstrumentType != constant.InstrumentTypePerpetual {
+		return nil
 	}
-	return nil
+	return s.publishOrder(ctx, order, true)
 }
 
 func (s *Service) handleOrderCompleted(ctx context.Context, _, value interface{}) error {
 	var orders []entity.Order
-	data := value.([]byte)
-	if err := json.Unmarshal(data, &orders); err != nil {
+	if err := json.Unmarshal(value.([]byte), &orders); err != nil {
 		return err
 	}
-	for i := range orders {
-		s.publish(ctx, fmt.Sprintf("order:%v", orders[i].MemberID), orders[i])
+	for _, o := range orders {
+		if err := s.publishOrder(ctx, o, false); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func (s *Service) handleOrderCancelled(ctx context.Context, _, value interface{}) error {
-	var order entity.Order
-	data := value.([]byte)
-	if err := json.Unmarshal(data, &order); err != nil {
-		return err
+func (s *Service) publishOrder(ctx context.Context, o entity.Order, placed bool) error {
+	if o.MemberID <= 0 {
+		return nil
 	}
-	if !order.IsSimulation {
-		s.publish(ctx, fmt.Sprintf("order:%v", order.MemberID), order)
+	if !o.IsSimulation {
+		// Place and fill are on different topics. Ignore late placement messages
+		// and never expose an old engine's pre-commit terminal snapshot.
+		var current entity.Order
+		result := s.db.WithContext(ctx).Where("order_id=? AND member_id=? AND instrument_type=? AND NOT is_simulation", o.OrderID, o.MemberID, o.InstrumentType).Limit(1).Find(&current)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 || placed != (current.Status == constant.OrderStatusNew) {
+			return nil
+		}
+		o = current
 	}
+	s.publish(ctx, fmt.Sprintf(constant.WSOrder+":%d", o.MemberID), o)
 	return nil
 }
 
-func (s *Service) processTrade(ctx context.Context, trade *entity.TradeEvent) {
-	price, _ := trade.Price.Float64()
-	amount, _ := trade.Amount.Float64()
-	turnover, _ := trade.Turnover.Float64()
-
-	// Mongo: trade collection
-	tradeCol := s.mongo.Collection("trade_" + trade.Symbol)
-	if _, err := tradeCol.InsertOne(ctx, bson.M{
-		"trade_id":       trade.TradeID,
-		"buy_order_id":   trade.BuyOrderID,
-		"sell_order_id":  trade.SellOrderID,
-		"maker_order_id": trade.MakerOrderID,
-		"taker_order_id": trade.TakerOrderID,
-		"price":          price,
-		"amount":         amount,
-		"turnover":       turnover,
-		"timestamp":      trade.CreatedAt,
-	}); err != nil {
-		// Handle error
-	}
-
-	// Mongo: kline
-	kline := s.updateKLine(ctx, trade)
-
-	// Redis: ticker
-	ticker := s.updateTicker(ctx, trade)
-
-	// broadcast to websocket
-	// broadcast only when trade event occurs
-	s.publish(ctx, "trade:"+trade.Symbol, trade)
-	s.publish(ctx, "kline:"+trade.Symbol+":1m", kline)
-	s.publish(ctx, "ticker:"+trade.Symbol, ticker)
-}
-
-func (s *Service) updateKLine(ctx context.Context, trade *entity.TradeEvent) entity.KLine {
-	price, _ := trade.Price.Float64()
-	amount, _ := trade.Amount.Float64()
-	turnover, _ := trade.Turnover.Float64()
-	coll := s.mongo.Collection("kline_" + trade.Symbol + "_1m")
-	// 假设 trade 的处理是短时间内的，用 trade event 的 create time 作为依据
-	openTime := trade.CreatedAt / 60000 * 60000
-	filter := bson.M{
-		"symbol":  trade.Symbol,
-		"period":  "1m",
-		"open_at": openTime,
-	}
-	update := bson.M{
-		"$setOnInsert": bson.M{
-			"open": price,
-		},
-		"$set": bson.M{
-			"close":   price,
-			"symbol":  trade.Symbol,
-			"period":  "1m",
-			"open_at": openTime,
-		},
-		"$max": bson.M{
-			"high": price,
-		},
-		"$min": bson.M{
-			"low": price,
-		},
-		"$inc": bson.M{
-			"volume":   amount,
-			"turnover": turnover,
-		},
-	}
-	_, err := coll.UpdateOne(ctx, filter, update, options.Update().SetUpsert(true))
-	if err != nil {
-		// Handle error
-	}
-	var kline entity.KLine
-	err = coll.FindOne(ctx, filter).Decode(&kline)
-	if err != nil {
-		// Handle error
-	}
-	return kline
-}
-
-func (s *Service) updateTicker(ctx context.Context, trade *entity.TradeEvent) entity.Ticker {
-	price := trade.Price.InexactFloat64()
-	amount := trade.Amount.InexactFloat64()
-	turnover := trade.Turnover.InexactFloat64()
-	var ticker entity.Ticker
-	if raw, err := s.redis.HGet(ctx, "ticker", trade.Symbol).Result(); err == nil && raw != "" {
-		_ = json.Unmarshal([]byte(raw), &ticker)
-	}
-	// if not exist
-	if ticker.Open == 0 {
-		ticker.Open = price
-		ticker.Symbol = trade.Symbol
-		ticker.High = price
-		ticker.Low = price
-	}
-	// update
-	ticker.Close = price
-	if price > ticker.High {
-		ticker.High = price
-	}
-	if price < ticker.Low {
-		ticker.Low = price
-	}
-	ticker.Volume += amount
-	ticker.Turnover += turnover
-	ticker.Change = ticker.Close - ticker.Open
-	ticker.UpdateAt = trade.CreatedAt
-
-	// save to redis
-	if data, err := json.Marshal(ticker); err == nil {
-		s.redis.HSet(ctx, "ticker", trade.Symbol, data)
-	}
-
-	return ticker
-}
-
-func (s *Service) getPlate(ctx context.Context, symbol string) (ask, bid entity.Plate) {
-	ad := s.redis.HGet(ctx, "market:plate"+symbol, "ask").Val()
-	bd := s.redis.HGet(ctx, "market:plate"+symbol, "bid").Val()
+func (s *Service) readPlateSides(ctx context.Context, symbol string) (ask, bid entity.Plate) {
+	ad := s.redis.HGet(ctx, constant.PlateKeyPrefix+symbol, constant.PlateSideAsk).Val()
+	bd := s.redis.HGet(ctx, constant.PlateKeyPrefix+symbol, constant.PlateSideBid).Val()
 	if ad != "" {
 		_ = json.Unmarshal([]byte(ad), &ask)
 	}
@@ -272,5 +204,5 @@ func (s *Service) publish(ctx context.Context, topic string, value interface{}) 
 		// Handle error
 		return
 	}
-	s.redis.Publish(ctx, "market:event", payload)
+	s.redis.Publish(ctx, constant.MarketEventChannel, payload)
 }
