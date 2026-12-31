@@ -109,3 +109,12 @@ func ParsePage(c *gin.Context) (int, int, bool) {
 	}
 	return p, n, true
 }
+
+func PathID(c *gin.Context) (int64, bool) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		Fail(c, constant.CodeBadRequest, "invalid id")
+		return 0, false
+	}
+	return id, true
+}

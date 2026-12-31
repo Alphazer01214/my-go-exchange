@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {status as opening,begin,revision as fundRevision,fundsError,refreshStatus} from './funds' 
 import { AUTH } from './constant/api'
 import {
   SIDE,
@@ -24,6 +25,7 @@ const props = defineProps<{
   stale: boolean
 }>()
 const emit = defineEmits(['changed'])
+watch(fundRevision,()=>emit('changed'))
 const price = defineModel<string>({ required: true })
 const closing = ref(false),
   side = ref<(typeof POSITION)[keyof typeof POSITION]>(POSITION.long),
@@ -85,7 +87,7 @@ async function submit() {
     auth.value = AUTH.login
     return
   }
-  if (busy.value || blocked.value) return
+  if (!opening.value?.contract_opened||busy.value || blocked.value) return
   const req = {
     ...payload(props.rules, direction.value, price.value, amount.value),
     position_side: side.value,
@@ -176,6 +178,7 @@ async function submit() {
           closing ? Math.abs(Number(position?.amount ?? 0)) : fmt(state.risk?.available_to_open)
         }}
         {{ closing ? rules.base_asset : rules.quote_asset }}
+        <button v-if="session&&!closing" type="button" class="green" @click="begin('transfer',rules.quote_asset,'funding','contract')">划转</button>
       </div>
       <label
         ><span class="row"
@@ -232,7 +235,10 @@ async function submit() {
             : state.error || (position?.liquidating ? '强平中' : estimate.error)
         }}</small
       >
-      <button
+      <button v-if="session&&!opening" type="button" class="primary wide" @click="refreshStatus">{{fundsError?'重试账户查询':'查询账户中…'}}</button>
+      <button v-else-if="session&&!opening?.contract_opened" type="button" class="primary wide" @click="begin('contract')">开通合约交易</button>
+      <button v-else-if="session&&!closing&&state.account&&!Number(state.account.available)" type="button" class="primary wide" @click="begin('transfer',rules.quote_asset,'funding','contract')">划转保证金</button>
+      <button v-else
         :class="['wide', direction === SIDE.buy ? 'purchase' : 'sale']"
         :disabled="busy || (!!session && blocked)"
       >

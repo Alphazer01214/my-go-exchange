@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,6 +29,7 @@ type config struct {
 	Inflight      int `yaml:"max_inflight"`
 	Ramp, Report  time.Duration
 	Markets       []marketConfig
+	InitialFunds  []allocation `yaml:"initial_funds"`
 }
 
 type marketConfig struct {
@@ -42,7 +42,6 @@ type bot struct {
 	users            []*user
 	pool             chan struct{}
 	http             *http.Client
-	key              string
 	seed             []byte
 	requests, orders limiter
 	metrics          metrics
@@ -85,13 +84,10 @@ func Run(ctx context.Context, path, mode, which string, duration, ramp time.Dura
 		return errors.New("unknown mode")
 	}
 	create := mode == "init" || mode == "run"
-	key := os.Getenv("EXCHANGE_TEST_FUND_KEY")
-	if key == "" {
-		k, _ := os.ReadFile(".local/fund.key")
-		key = strings.TrimSpace(string(k))
-	}
-	if create && len(key) < 32 {
-		return errors.New("start local stack with make start-test first")
+	if create {
+		if err := validateAllocations(c.InitialFunds); err != nil {
+			return err
+		}
 	}
 	if err = os.MkdirAll(stateDir, 0700); err != nil {
 		return err
@@ -119,7 +115,7 @@ func Run(ctx context.Context, path, mode, which string, duration, ramp time.Dura
 	}
 	transport := &http.Transport{MaxIdleConns: c.Inflight * 4, MaxIdleConnsPerHost: c.Inflight, IdleConnTimeout: time.Minute}
 	defer transport.CloseIdleConnections()
-	b := &bot{c: c, seed: seed, key: key, pool: make(chan struct{}, c.Inflight), http: &http.Client{Timeout: 15 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	b := &bot{c: c, seed: seed, pool: make(chan struct{}, c.Inflight), http: &http.Client{Timeout: 15 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	b.speed = max(1, p.Speed)
 	b.requests.rate = p.Requests
 	b.orders.rate = p.Orders
@@ -128,7 +124,7 @@ func Run(ctx context.Context, path, mode, which string, duration, ramp time.Dura
 		b.users = append(b.users, u)
 	}
 	log.Printf("mode=%s profile=%s users=%d", mode, which, p.Users)
-	var ready atomic.Int64
+	var ready, waiting atomic.Int64
 	err = b.each(ctx, c.Workers, func(ctx context.Context, u *user) error {
 		data, _ := os.ReadFile(stateDir + "/" + u.name + ".json")
 		if json.Unmarshal(data, &u.s) != nil || u.s.Member.Username != u.name {
@@ -150,8 +146,13 @@ func Run(ctx context.Context, path, mode, which string, duration, ramp time.Dura
 			return errors.New("unexpected user")
 		}
 		if create {
-			if err := u.call(ctx, "/accounts/test/fund", object{}, nil); err != nil {
+			ok, err := u.prepare(ctx)
+			if err != nil {
 				return err
+			}
+			if !ok {
+				waiting.Add(1)
+				return nil
 			}
 		}
 		if n := ready.Add(1); n%100 == 0 || int(n) == p.Users {
@@ -161,6 +162,12 @@ func Run(ctx context.Context, path, mode, which string, duration, ramp time.Dura
 	})
 	if err != nil {
 		return err
+	}
+	if n := waiting.Load(); n > 0 {
+		log.Printf("ready=%d/%d awaiting funding=%d", ready.Load(), p.Users, n)
+		if mode == "run" {
+			return errors.New("trading not started: review pending deposits and available balances, then retry")
+		}
 	}
 	if mode == "init" {
 		return nil

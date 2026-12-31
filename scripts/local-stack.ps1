@@ -7,20 +7,12 @@ $bin = "$root\dist"
 New-Item -ItemType Directory -Force $dir | Out-Null
 $env:GIN_MODE = 'release'
 $env:EXCHANGE_INTERNAL_TRADING = '1'
-$services = 'member','account','exchange_api','market','matching','social','settlement','simulation'
+$services = 'member','account','exchange_api','market','matching','social','settlement','simulation','admin'
 $bots = @{ tradebot = '-mode run' }
-$keyFile = "$root\.local\fund.key"
 if ($Action -eq 'start-bots' -or $Action -eq 'start-test') {
-    if (!(Test-Path $keyFile)) {
-        $random = New-Object byte[] 32
-        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($random)
-        [IO.File]::WriteAllText($keyFile, [Convert]::ToBase64String($random))
-    }
     $env:EXCHANGE_LOCAL_LOW_LATENCY = '1'
-    $env:EXCHANGE_TEST_FUND = '1'
-    $env:EXCHANGE_TEST_FUND_KEY = [IO.File]::ReadAllText($keyFile)
 }
-$names = @('web') + $services + @('kafka','redis')
+$names = @('web','admin-web') + $services + @('kafka','redis')
 $redis = 'D:\Code\redis'
 
 function Get-ManagedProcess($name) {
@@ -121,8 +113,9 @@ foreach ($name in $names + @('tradebot')) {
     } elseif (Test-Path "$dir\$name.json") { throw 'Run make stop before starting a new stack' }
 }
 if ($Action -eq 'status') { return }
-foreach ($port in 5432,27017) { if (!(Test-Port $port)) { throw "PostgreSQL or MongoDB missing on $port" } }
-foreach ($port in @(4173) + (6001..6007)) { if (Test-Port $port) { throw "Port $port is busy" } }
+$pgPort = if ($env:EXCHANGE_PG_PORT) { [int]$env:EXCHANGE_PG_PORT } else { 5432 }
+foreach ($port in $pgPort,27017) { if (!(Test-Port $port)) { throw "PostgreSQL or MongoDB missing on $port" } }
+foreach ($port in @(4173,4174,6009) + (6001..6007)) { if (Test-Port $port) { throw "Port $port is busy" } }
 try {
     if (!(Test-Port 9876)) {
         Start-Component redis "$redis\redis-server.exe" 'redis.windows.conf --bind 127.0.0.1 --port 9876' $redis
@@ -134,8 +127,11 @@ try {
     }
     foreach ($name in $services) { Start-Component $name "$bin\$name.exe" }
     foreach ($port in 6001..6007) { Wait-Component $services[($port-6001)] $port "http://127.0.0.1:$port/health" }
+    Wait-Component admin 6009 'http://127.0.0.1:6009/health'
     Start-Component web node 'node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4173 --strictPort' "$root\exchange-web"
     Wait-Component web 4173 'http://127.0.0.1:4173/api/v1/market/instruments'
+    Start-Component admin-web node 'node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4174 --strictPort' "$root\exchange-admin"
+    Wait-Component admin-web 4174 'http://127.0.0.1:4174/'
     if ($Action -eq 'start-bots') {
         foreach ($name in $bots.Keys) {
             Start-Component $name "$bin\tradebot.exe" $bots[$name]
@@ -147,7 +143,7 @@ try {
     foreach ($name in $names + @('tradebot')) {
         if ((Test-Path "$dir\$name.json") -and !(Get-ManagedProcess $name)) { throw "Check $dir\$name.err" }
     }
-    Write-Host "http://127.0.0.1:4173  Logs: $dir"
+    Write-Host "http://127.0.0.1:4173  Admin: http://127.0.0.1:4174  Admin API: http://127.0.0.1:6009/api/v1/admin  Logs: $dir"
 } catch {
     Write-Warning $_
     Stop-Stack

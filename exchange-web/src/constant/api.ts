@@ -48,6 +48,16 @@ export const WS_PREFIX = {
 } as const
 
 export const API_ERRORS: Readonly<Record<string, string>> = {
+  'account not opened':'请先开通账户',
+  'account disabled':'账户已停用',
+  'funding account or asset disabled':'资金账户或币种已停用',
+  'invalid funding request':'请检查金额、币种及收款信息',
+  'invalid transfer':'请检查划转方向和金额',
+  'invalid number':'请检查金额和币种步长',
+  'funding request already reviewed':'申请已处理，请刷新查看',
+  'fresh contract mark required for transfer':'标记价过期，暂时不能从合约账户转出',
+  'amount exceeds transferable balance':'金额超过可划转额度',
+  'current agreement acceptance required':'请重新确认最新开户条款',
   'invalid account or password': '账号或密码不正确',
   'account already exists': '用户名或邮箱已注册',
   'invalid email': '邮箱格式错误',

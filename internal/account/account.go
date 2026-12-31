@@ -11,11 +11,12 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// LockAccount is used by spot order reservations and settlement only.
 func LockAccount(tx *gorm.DB, memberID int64, symbol string, isSim bool) (*entity.Account, error) {
 	var account entity.Account
 	if err := tx.Clauses(clause.Locking{
 		Strength: "update",
-	}).Where("member_id = ? and asset = ? and is_simulation = ?", memberID, symbol, isSim).First(&account).Error; err != nil {
+	}).Where("member_id = ? and asset = ? and is_simulation = ? and type = ?", memberID, symbol, isSim, constant.InstrumentTypeSpot).First(&account).Error; err != nil {
 		return nil, err
 	}
 	return &account, nil

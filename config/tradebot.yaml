@@ -1,4 +1,4 @@
-profile: high
+profile: light
 host: 127.0.0.1
 seed: 2026
 bootstrap_workers: 10
@@ -6,6 +6,12 @@ max_inflight: 64
 max_open: 30
 ramp: 90s
 report: 10s
+# Ordinary deposit requests on an empty account. All require administrator review.
+initial_funds:
+  - {asset: USDT, spot: "100000000", contract: "100000000"}
+  - {asset: ETH, spot: "30000"}
+  - {asset: SOL, spot: "500000"}
+  - {asset: BTC, spot: "1000"}
 profiles:
   smoke: {users: 10, orders: 20, requests: 50}
   light: {users: 100, orders: 100, requests: 300}

@@ -357,8 +357,7 @@ create index if not exists idx_active_contract on exchange."order"(account_id, s
 create unique index if not exists ui_funding_period on accounts.transaction(account_id,message)
     where tx_type='funding';
 
--- Local API load testing. Funding remains opt-in.
-create unique index if not exists ui_test_grant on accounts.transaction(account_id) where tx_type='test_grant';
+-- Internal markets.
 create index if not exists idx_internal_open_member on exchange."order"(member_id) where status in ('new','partial');
 insert into exchange.instrument (
                                  symbol, type, base_asset, quote_asset,settle_asset, base_step, quote_step, price_tick, amount_step, min_volume, max_volume, funding_fee_rate, maker_fee_rate, taker_fee_rate, buy_fee_rate, sell_fee_rate, max_leverage, contract_multiplier, funding_interval, maintenance_margin_rate, enable, enable_exchange, enable_market_buy, enable_market_sell, created_at, updated_at
@@ -366,3 +365,148 @@ insert into exchange.instrument (
 values
     ('ETHUSDT', 'perpetual', 'ETH', 'USDT', 'USDT', 0.0001, 0.01, 0.01, 0.0001, 0.0001, 100, 0.0001, 0.0001, 0.0001, 0.0001, 0.0001, 100, 1, 3600, 0.005, true, true, true, true, extract(epoch from now()), extract(epoch from now()))
 on conflict (symbol) do nothing;
+
+-- Manual funding. No privileges or balances are granted by this migration.
+do $$
+begin
+    if not exists (select 1 from pg_constraint where conrelid='accounts.account'::regclass
+                   and conname='account_type_valid' and pg_get_constraintdef(oid) like '%funding%') then
+        alter table accounts.account drop constraint if exists account_type_valid;
+        alter table accounts.account add constraint account_type_valid
+            check (type in ('spot','contract') or (type='funding' and not is_simulation));
+    end if;
+end $$;
+
+create schema if not exists exchange_admin;
+-- Only move a previous installation owned by this project and linked to its funding table.
+do $$
+begin
+    if to_regclass('exchange_admin.admin') is null and exists (
+        select 1 from pg_constraint fk
+        join pg_class a on a.oid=fk.confrelid
+        join pg_namespace n on n.oid=a.relnamespace
+        join pg_class l on l.relnamespace=n.oid and l.relname='operation_log'
+        where fk.conrelid=to_regclass('accounts.fund_request') and fk.contype='f'
+          and n.nspname='admin' and a.relname='admin'
+          and a.relowner=current_user::regrole and l.relowner=a.relowner
+          and exists (select 1 from pg_constraint where conrelid=l.oid and confrelid=fk.conrelid)
+    ) then
+        alter table admin.admin set schema exchange_admin;
+        alter table admin.operation_log set schema exchange_admin;
+    end if;
+end $$;
+create table if not exists exchange_admin.admin (
+    id bigserial primary key,
+    username varchar(64) not null unique,
+    password_hash text not null,
+    enabled boolean not null default true
+);
+
+alter table exchange_admin.admin add column if not exists session_hash text not null default '';
+
+-- A member's client ID identifies exactly one instruction, including its direction.
+create table if not exists accounts.fund_request (
+    id bigserial primary key,
+    member_id bigint not null references members.member(id),
+    account_id bigint not null references accounts.account(id),
+    client_id varchar(64) not null,
+    kind varchar(16) not null check (kind in ('deposit','withdraw')),
+    asset varchar(64) not null,
+    amount numeric(38,18) not null check (amount > 0),
+    address varchar(256) not null default '',
+    status varchar(16) not null default 'pending',
+    created_at bigint not null,
+    reviewed_at bigint,
+    reviewer_id bigint references exchange_admin.admin(id),
+    reason varchar(256) not null default '',
+    unique(member_id,client_id),
+    check ((kind='deposit' and address='') or (kind='withdraw' and length(trim(address))>0))
+);
+do $$
+declare old_check name;
+begin
+    if not exists (select 1 from pg_constraint where conrelid='accounts.fund_request'::regclass and conname='fund_review_state') then
+        for old_check in select conname from pg_constraint where conrelid='accounts.fund_request'::regclass
+            and contype='c' and pg_get_constraintdef(oid) like '%reviewer_id%' and pg_get_constraintdef(oid) like '%pending%'
+        loop
+            execute format('alter table accounts.fund_request drop constraint %I', old_check);
+        end loop;
+        alter table accounts.fund_request add constraint fund_review_state check (
+            (status='pending' and reviewer_id is null and reviewed_at is null and reason='')
+            or (status='cancelled' and kind='withdraw' and reviewer_id is null and reviewed_at is not null and reason='')
+            or (status in ('completed','rejected') and reviewer_id is not null and reviewed_at is not null
+                and (status='completed' or length(trim(reason))>0)));
+    end if;
+end $$;
+create index if not exists idx_fund_request_queue on accounts.fund_request(kind,status,id desc);
+create index if not exists idx_fund_request_owner on accounts.fund_request(member_id,kind,id desc);
+
+create table if not exists exchange_admin.operation_log (
+    id bigserial primary key,
+    admin_id bigint not null references exchange_admin.admin(id),
+    action varchar(64) not null,
+    request_id bigint references accounts.fund_request(id),
+    reason varchar(256) not null default '',
+    created_at bigint not null
+);
+create unique index if not exists ui_fund_review on exchange_admin.operation_log(request_id)
+    where action in ('fund.approve','fund.reject');
+
+-- Agreement versions are null for legacy and system-provisioned accounts.
+create table if not exists accounts.account_opening (
+    member_id bigint not null references members.member(id),
+    account_type varchar(32) not null check (account_type in ('funding','spot','contract')),
+    status varchar(16) not null check (status in ('opened','disabled')),
+    agreement_version varchar(64),
+    opened_at bigint not null,
+    updated_at bigint not null,
+    primary key(member_id,account_type)
+);
+
+-- Backfill only members who already had internal accounts. Never infer
+-- consent from a simulation grant or change an existing account's state.
+with existing as (
+    select a.member_id, bool_or(a.type='contract') has_contract,
+           bool_or(a.enable) active, min(nullif(a.created_at,0)) first_at
+    from accounts.account a join members.member m on m.id=a.member_id
+    where not a.is_simulation
+    group by a.member_id
+)
+insert into accounts.account_opening(member_id,account_type,status,opened_at,updated_at)
+select e.member_id, k.kind,
+       case when coalesce(bool_or(a.enable),e.active) then 'opened' else 'disabled' end,
+       coalesce(min(nullif(a.created_at,0)),e.first_at,0), (extract(epoch from now())*1000)::bigint
+from existing e cross join (values ('funding'),('spot'),('contract')) k(kind)
+left join accounts.account a on a.member_id=e.member_id and a.type=k.kind and not a.is_simulation
+where k.kind<>'contract' or e.has_contract
+group by e.member_id,k.kind,e.first_at,e.active
+on conflict (member_id,account_type) do nothing;
+
+insert into accounts.account(member_id,type,asset,is_simulation,created_at,updated_at)
+select o.member_id,o.account_type,a.symbol,false,
+       (extract(epoch from now())*1000)::bigint,(extract(epoch from now())*1000)::bigint
+from accounts.account_opening o cross join exchange.asset a
+where o.status='opened' and a.enabled and (o.account_type<>'contract' or a.symbol='USDT')
+on conflict (member_id,is_simulation,type,asset) do nothing;
+
+create table if not exists accounts.transfer (
+    id bigserial primary key,
+    member_id bigint not null references members.member(id),
+    client_id varchar(64) not null,
+    from_account_id bigint not null references accounts.account(id),
+    to_account_id bigint not null references accounts.account(id),
+    from_type varchar(32) not null check (from_type in ('funding','spot','contract')),
+    to_type varchar(32) not null check (to_type in ('funding','spot','contract')),
+    asset varchar(64) not null,
+    amount numeric(38,18) not null check (amount > 0),
+    from_available numeric(38,18) not null check (from_available >= 0),
+    to_available numeric(38,18) not null check (to_available >= 0),
+    status varchar(16) not null check (status='completed'),
+    created_at bigint not null,
+    unique(member_id,client_id),
+    check(from_account_id<>to_account_id and from_type<>to_type),
+    check(asset='USDT' or (from_type<>'contract' and to_type<>'contract'))
+);
+create index if not exists idx_transfer_member on accounts.transfer(member_id,id desc);
+create unique index if not exists ui_transfer_leg on accounts.transaction(account_id,message)
+    where tx_type in ('transfer_in','transfer_out');

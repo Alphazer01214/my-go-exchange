@@ -5,6 +5,8 @@ import { ref, watch } from 'vue'
 import { Orbit, X, LogOut } from '@lucide/vue'
 import { session, auth, notice, login, logout } from './api'
 import './style.css'
+import MoneyDialog from './MoneyDialog.vue'
+import {intent,begin,status} from './funds'
 import { current, symbol, useInstruments } from './catalog'
 useInstruments()
 watch(symbol, (v) => sessionStorage.setItem(SYMBOL_KEY, v))
@@ -35,7 +37,7 @@ async function submit() {
   <header>
     <RouterLink class="brand" to="/"><Orbit :size="31" />Orbit</RouterLink>
     <nav>
-      <RouterLink to="/">交易市场</RouterLink><RouterLink to="/assets">我的资产</RouterLink
+      <RouterLink to="/">交易市场</RouterLink><RouterLink to="/assets" :class="{'router-link-active':$route.path.startsWith('/assets')}">我的资产</RouterLink
       ><RouterLink to="/community">社区</RouterLink>
     </nav>
     <span
@@ -54,7 +56,7 @@ async function submit() {
     >
     <span v-else class="push"></span
     ><template v-if="session"
-      ><RouterLink class="username" to="/assets">{{ session.member.username }}</RouterLink
+      ><button v-if="status" class="primary quick" @click="begin(status.funding_opened?'deposit':'open')">{{status.funding_opened?'充值':'开户'}}</button><RouterLink class="username" to="/assets">{{ session.member.username }}</RouterLink
       ><button aria-label="退出登录" title="退出登录" @click="logout">
         <LogOut :size="18" /></button
     ></template>
@@ -108,5 +110,6 @@ async function submit() {
       </button>
     </form>
   </dialog>
+  <MoneyDialog v-if="intent&&session" :key="session.member.id" />
   <div class="toast" v-if="notice" role="status">{{ notice }}</div>
 </template>

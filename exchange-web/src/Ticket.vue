@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {status as opening,begin,revision as fundRevision,fundsError,refreshStatus} from './funds' 
 import { AUTH } from './constant/api'
 import { SIDE, NUMBER_LENGTH, QUICK_AMOUNTS, BUDGET_SCALE } from './constant/trading'
 import { useOrderSync } from './stream'
@@ -51,6 +52,7 @@ async function load() {
 }
 useOrderSync(load)
 watch(() => props.revision, load)
+watch(fundRevision,load)
 watch(side, () => (amount.value = ''))
 function percent(n: number) {
   if (!available.value || !props.rules) return
@@ -66,6 +68,7 @@ async function submit() {
     auth.value = AUTH.login
     return
   }
+  if (!isSim&&!opening.value?.spot_opened)return
   if (busy.value || props.disabled || !result.value || result.value.error || !accounts.value) return
   busy.value = true
   const req = payload(props.rules, side.value, price.value, amount.value)
@@ -119,6 +122,7 @@ async function claim() {
       <div class="row">
         <small><Wallet :size="14" /> 可用</small>{{ available ?? '—' }}
         {{ asset }}
+        <button type="button" class="green" v-if="!isSim&&session" @click="begin('transfer',asset,'funding','spot')">划转</button>
       </div>
       <button
         v-if="isSim && accounts && !accounts.some((a) => a.asset === quoteAsset)"
@@ -189,7 +193,10 @@ async function claim() {
         >最小数量 {{ rules.min_volume }} {{ base }} · 价格精度 {{ rules.price_tick }}</small
       >
       <small v-else class="amber">{{ '交易规则暂不可用' }}</small>
-      <button
+      <button v-if="session&&!isSim&&!opening" type="button" class="primary wide" @click="refreshStatus">{{fundsError?'重试账户查询':'查询账户中…'}}</button>
+      <button v-else-if="session&&!isSim&&!opening?.spot_opened" type="button" class="primary wide" @click="begin('open')">立即开户</button>
+      <button v-else-if="session&&!isSim&&available!==undefined&&!Number(available)" type="button" class="primary wide" @click="begin('transfer',asset,'funding','spot')">划转至现货</button>
+      <button v-else
         :class="['wide', buy ? 'purchase' : 'sale']"
         :disabled="busy || (!!session && (!result || !!result.error || !accounts || disabled))"
       >

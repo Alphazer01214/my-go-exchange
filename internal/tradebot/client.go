@@ -211,9 +211,6 @@ func (b *bot) request(ctx context.Context, token, path string, in, out any) (err
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	if strings.HasPrefix(path, "/accounts/test/fund?") {
-		req.Header.Set("X-Test-Fund-Key", b.key)
-	}
 	start := time.Now()
 	defer func() {
 		if ctx.Err() == nil {

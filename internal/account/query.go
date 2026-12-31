@@ -3,6 +3,7 @@ package account
 import (
 	"context"
 
+	"my-go-exchange/internal/constant"
 	"my-go-exchange/internal/entity"
 
 	"gorm.io/gorm"
@@ -52,21 +53,20 @@ func (s *Service) ListTransactions(ctx context.Context, memberID int64, asset st
 	return txs, total, nil
 }
 
-func (s *Service) ListWithdrawals(ctx context.Context, memberID int64, asset string, isSim bool, page, size int) ([]entity.Withdrawal, int64, error) {
-	var withdrawals []entity.Withdrawal
-	var total int64
-	accountIDs := s.db.WithContext(ctx).Model(&entity.Account{}).Select("id").
-		Where("member_id = ? AND is_simulation = ?", memberID, isSim)
-	q := s.db.WithContext(ctx).Model(&entity.Withdrawal{}).Where("member_id = ?", memberID).
-		Where("account_id IN (?)", accountIDs)
-	if asset != "" {
-		q = q.Where("asset = ?", asset)
+// ListFundRequests limits the result to one member's manual funding history.
+func (s *Service) ListFundRequests(ctx context.Context, memberID int64, kind, asset string, page, size int) ([]entity.FundRequest, int64, error) {
+	if memberID <= 0 || (kind != constant.TxTypeDeposit && kind != constant.TxTypeWithdraw) || page < 1 || page > constant.MaxPage || size < 1 || size > constant.MaxPageSize {
+		return nil, 0, constant.ErrInvalidFundRequest
 	}
+	q := s.db.WithContext(ctx).Model(&entity.FundRequest{}).Where("member_id=? AND kind=?", memberID, kind)
+	if asset != "" {
+		q = q.Where("asset=?", asset)
+	}
+	var total int64
 	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	if err := q.Order("created_at DESC").Offset((page - 1) * size).Limit(size).Find(&withdrawals).Error; err != nil {
-		return nil, 0, err
-	}
-	return withdrawals, total, nil
+	var rows []entity.FundRequest
+	err := q.Order("id DESC").Limit(size).Offset((page - 1) * size).Find(&rows).Error
+	return rows, total, err
 }

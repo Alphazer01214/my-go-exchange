@@ -96,3 +96,45 @@ func Assess(a *entity.Account, positions []entity.Position, insts map[string]*en
 	}
 	return r
 }
+
+// Transferable excludes positive unrealized PnL. Frozen reserves and isolated
+// margin cannot be used to cover a cross-margin shortfall after withdrawal.
+func Transferable(a *entity.Account, positions []entity.Position, rules map[string]*entity.Instrument, now int64) (decimal.Decimal, error) {
+	if !a.Enable || a.Deficit.IsPositive() {
+		return decimal.Zero, nil
+	}
+	for _, p := range positions {
+		if p.Liquidating {
+			return decimal.Zero, nil
+		}
+		inst := rules[p.Symbol]
+		if !Fresh(inst, now) || !inst.MaintenanceMarginRate.IsPositive() {
+			return decimal.Zero, constant.ErrTransferMarkUnavailable
+		}
+		if p.MarginMode != constant.MarginModeCross && p.MarginMode != constant.MarginModeIsolated {
+			return decimal.Zero, constant.ErrSettlementInconsistent
+		}
+	}
+	snapshot := append([]entity.Position(nil), positions...)
+	risk := Assess(a, snapshot, rules)
+	available := a.Available
+	headroom := risk.Equity.Sub(a.Frozen).Sub(risk.Maintenance)
+	cross := false
+	for _, p := range snapshot {
+		if p.MarginMode != constant.MarginModeCross {
+			continue
+		}
+		cross = true
+		if p.UnrealizedPnl.IsNegative() {
+			available = available.Add(p.UnrealizedPnl)
+		} else {
+			headroom = headroom.Sub(p.UnrealizedPnl)
+		}
+	}
+	if cross {
+		// The liquidation condition is equity <= maintenance. Keep a strict
+		// positive buffer even if equity lands exactly on the transfer step.
+		available = decimal.Min(available, headroom.Sub(decimal.New(1, -constant.DecimalScale)))
+	}
+	return decimal.Max(decimal.Zero, decimal.Min(available, risk.Free)), nil
+}

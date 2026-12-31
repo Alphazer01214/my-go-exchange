@@ -6,6 +6,7 @@ export const ACCOUNT_TABS = {
   [ACCOUNT.contract]: '永续合约',
 } as const
 export const TRANSACTION_NAMES: Readonly<Record<string, string>> = {
+  deposit:'充值',withdraw:'提现',transfer_in:'划入',transfer_out:'划出',test_grant:'历史初始资金',
   simulation_init: '初始资金',
   exchange: '交易',
   funding: '资金费',

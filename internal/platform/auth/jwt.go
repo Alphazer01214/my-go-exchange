@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/rand"
 	"errors"
 	"time"
 
@@ -24,6 +25,9 @@ func GenerateToken(secret string, subject int64, role string, ttl time.Duration)
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
 		},
+	}
+	if role == constant.RoleAdmin {
+		claim.ID = rand.Text()
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claim).SignedString([]byte(secret))
 }
